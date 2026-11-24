@@ -1919,7 +1919,7 @@
       const mat = $("rpMat").value.replace(/\D/g, ""), code = $("rpCode").value.trim();
       if (!mat || !code) { msg.textContent = "Informe a matrícula e o código."; msg.className = "save-state err"; return; }
       msg.textContent = "Verificando…"; msg.className = "save-state"; $("rpGo").disabled = true;
-      const { ok, status, data } = await call({ action: "report", matricula: mat, code });
+      const { ok, status, data } = await call({ action: "report", matricula: mat, code, lazy: true });
       $("rpGo").disabled = false;
       if (!(ok && data.ok)) {
         msg.textContent = status === 0 ? "Sem conexão — tente de novo." : (data.message || "Não foi possível verificar.");
@@ -1929,6 +1929,11 @@
       }
       if ($("rpRemember").checked) store.set({ mat, code }); else store.clear();
       msg.textContent = ""; msg.className = "save-state";
+      // other tabs are fetched when opened (lazy), with the same verified matrícula + code
+      fetchDoc = async (runId) => {
+        const r = await call({ action: "doc", matricula: mat, code, runId });
+        return r.ok && r.data.ok ? r.data.exam : null;
+      };
       render(data);
     }
 
@@ -1964,10 +1969,19 @@
       let r, data = {};
       try {
         r = await fetch(URL_RELAT, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-                                     body: JSON.stringify({ action: "staffReport", matricula: mat }) });
+                                     body: JSON.stringify({ action: "staffReport", matricula: mat, lazy: true, runId: q.get("doc") || undefined }) });
         data = await r.json().catch(() => ({}));
       } catch { return fail("Sem conexão — tente de novo."); }
       if (!r.ok || !data.ok) return fail(data.message || "Não foi possível carregar o relatório.");
+      fetchDoc = async (runId) => {
+        try {
+          const t = await staffToken();
+          const rr = await fetch(URL_RELAT, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + t },
+                                              body: JSON.stringify({ action: "staffDoc", matricula: mat, runId }) });
+          const d = await rr.json().catch(() => ({}));
+          return rr.ok && d.ok ? d.exam : null;
+        } catch { return null; }
+      };
       render({ ...data, staffView: true }, q.get("doc"));
     }
 
@@ -1983,23 +1997,36 @@
         : "Olá, " + titleCase(String(data.nome || "").split(" ")[0]) + "!";
       const box = $("rpExams"); box.innerHTML = "";
       DOCS = {}; openDoc = null;
+      if (data.docs) {                            // lazy payload: the list + one document in full
+        data.exams = data.docs.map((d) => (data.exam && d.runId === data.exam.runId ? data.exam : { ...d, lazy: true }));
+      }
       (data.exams || []).forEach((ex, i) => { DOCS[ex.runId] = { i, title: ex.title }; });
       if (!data.exams || !data.exams.length) {
         const c = el("div", "card"); c.appendChild(el("p", "desc", "Nenhuma correção disponível ainda."));
         box.appendChild(c);
-      } else if (data.exams.length === 1) {
+      } else if (data.exams.length === 1 && !data.exams[0].lazy) {
         renderExam(box, data.exams[0], data.nome);
       } else {                                    // several documents: one tab each, latest first shown
         const tabs = el("div", "card rp-noprint rp-tabs"), pane = el("div");
-        const show = (i) => {
+        let showing = -1;
+        const show = async (i) => {
+          showing = i;
+          [...tabs.children].forEach((b, k) => b.classList.toggle("rp-tab-on", k === i));
+          if (data.exams[i].lazy) {               // not loaded yet: fetch it now
+            pane.innerHTML = "";
+            const c = el("div", "card"); c.appendChild(el("p", "desc", "Carregando…")); pane.appendChild(c);
+            const ex = fetchDoc ? await fetchDoc(data.exams[i].runId) : null;
+            if (showing !== i) return;            // another tab was clicked meanwhile
+            if (!ex) { c.innerHTML = ""; c.appendChild(el("p", "desc", "Não foi possível carregar — tente de novo.")); return; }
+            data.exams[i] = ex;
+          }
           pane.innerHTML = "";
           renderExam(pane, data.exams[i], data.nome);
-          [...tabs.children].forEach((b, k) => b.classList.toggle("rp-tab-on", k === i));
         };
         // links "Atividade 12, questão 2" in the exercises: open that tab at that question
-        openDoc = (runId, numero) => {
+        openDoc = async (runId, numero) => {
           const d = DOCS[runId]; if (!d) return;
-          show(d.i);
+          await show(d.i);
           const card = document.getElementById(`rpq-${runId}-${numero}`);
           (card || tabs).scrollIntoView({ behavior: "smooth", block: "start" });
         };
@@ -2025,7 +2052,7 @@
     const joinE = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " e " + xs[xs.length - 1];
     // "@<runId>" = questions of an activity (its report is open to every student): a link
     // to that tab and question when the document is loaded, plain text otherwise
-    let DOCS = {}, openDoc = null;
+    let DOCS = {}, openDoc = null, fetchDoc = null;
     const actName = (runId) => {
       const d = DOCS[runId];
       if (d) return String(d.title).replace(/\s*\([^)]*\)\s*$/, "");
