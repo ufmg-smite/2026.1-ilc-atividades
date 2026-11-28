@@ -31,6 +31,10 @@ Subcommands (run supabase/student_reports.sql first):
     ... run      --run dcc638-prova2 --title "Prova 2" --base 12 --rounding ceil
     ... feedback --run dcc638-prova2      (titles, booklet numbers, skills -> homework)
     ... link     --run dcc638-prova2      (from dados/exams/exam_2/mapeamento_prova2.csv)
+
+  Prova 3 / substitutiva (no skills table: feedback.json only carries titles "[1(b)] …" and the bonus flag)
+    ... run --run dcc638-prova3 --title "Prova 3" --base 16 --rounding ceil       (+ feedback, link)
+    ... run --run dcc638-prova-sub --title "Prova substitutiva" --base 18 --rounding ceil
 """
 import argparse, csv, hashlib, json, os, re, secrets
 from collections import Counter, defaultdict
@@ -109,7 +113,9 @@ def cmd_run(a):
     print("report_questions:", sorted((r["question_id"], r["numero"], bool(r["gabarito_html"])) for r in rows))
 
 # human-verified booklet -> student mapping per exam (nome = roster name, matricula)
-LINK_MAP = {"dcc638-prova2": os.path.join(DADOS, "exams", "exam_2", "mapeamento_prova2.csv")}
+LINK_MAP = {"dcc638-prova2": os.path.join(DADOS, "exams", "exam_2", "mapeamento_prova2.csv"),
+            "dcc638-prova3": os.path.join(DADOS, "exams", "exam_3", "mapeamento_prova3.csv"),
+            "dcc638-prova-sub": os.path.join(DADOS, "exams", "exam_substitute", "mapeamento_prova_sub.csv")}
 
 def slugify(s):
     import unicodedata

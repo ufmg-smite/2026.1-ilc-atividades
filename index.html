@@ -2156,8 +2156,18 @@
     }
 
     // "A Prova 2 é só uma parte da nota: ela vale 30%, e ainda temos mais uma prova e os exercícios. "
+    // Booklet label: a title "[1(b)] Indução estrutural" shows as "Questão 1(b)" + "Indução estrutural"
+    // (exams whose graded items split a booklet question); otherwise "Questão <numero>" + title.
+    function qLabel(q) {
+      const m = String(q.titulo || "").match(/^\[([^\]]+)\]\s*(.*)$/);
+      return m ? { num: "Questão " + m[1], tit: m[2] } : { num: "Questão " + q.numero, tit: q.titulo };
+    }
+
+    // Prova 3 and the substitutiva come at the end of the semester: nothing left to announce.
     function provaLead(ex) {
-      const n = Number((String(ex.title).match(/Prova\s*(\d)/) || [])[1] || 1), left = Math.max(0, 3 - n);
+      const m = String(ex.title).match(/Prova\s*(\d)/);
+      if (!m || Number(m[1]) >= 3) return "";
+      const n = Number(m[1]), left = Math.max(0, 3 - n);
       return `A ${ex.title} é só uma parte da nota: ela vale 30%, e ainda temos ` +
         `${left === 2 ? "mais duas provas e " : left === 1 ? "mais uma prova e " : ""}os exercícios. `;
     }
@@ -2186,8 +2196,8 @@
       const t = el("table", "rp-sum");
       for (const q of ex.questions) {
         const tr = el("tr");
-        tr.appendChild(el("td", null, "Questão " + q.numero));
-        tr.appendChild(el("td", null, q.titulo));
+        tr.appendChild(el("td", null, qLabel(q).num));
+        tr.appendChild(el("td", null, qLabel(q).tit));
         const bt = el("td"), bar = el("div", "rp-barq"), fill = el("i");
         fill.style.width = (q.score === null || !q.max ? 0 : Math.round(100 * q.score / q.max)) + "%";
         bar.appendChild(fill);
@@ -2204,21 +2214,23 @@
       if (ex.medianGrade != null) s.appendChild(el("div", "rp-legend",
         `Barra azul: sua nota na questão · traço laranja: mediana da turma. Mediana da turma ${quiz ? "na atividade" : "na prova"}: ${fmt(ex.medianGrade)} / 100.`));
       // exams with a skills table get ONE box (in renderSummary): provaLead + "Para começar..."
-      if (!quiz && ex.grade !== null && ex.grade < 50 && !ex.summary) {
+      // a summary with no real skill (only the "redação" row: e.g. feedback that just flags the bonus question) is not shown
+      const hasSkills = !!(ex.summary && ex.summary.skills.some((k) => !k.dica));
+      if (!quiz && ex.grade !== null && ex.grade < 50 && !hasSkills) {
         const e = el("div", "rp-enc", provaLead(ex) +
           (!ex.questions.some((q) => q.gabaritoHtml) ? "Revise com calma as questões abaixo" : "Revise com calma as questões abaixo, comparando sua resposta com o gabarito,") +
           " e procure os monitores ou os professores se tiver dúvidas.");
         s.appendChild(e);
       }
-      if (ex.summary) { renderSummary(s, ex); box.appendChild(s); }
+      if (hasSkills) { renderSummary(s, ex); box.appendChild(s); }
       else if (blank) box.appendChild(s);
       else {
       const rev = el("div", "rp-rev"); rev.appendChild(el("h3", null, "Pontos a revisar"));
       const ul = el("ul");
       for (const q of ex.questions) {
         const miss = q.criteria.filter((c) => !c.met);
-        if (!miss.length) continue;
-        const li = el("li"); li.appendChild(el("b", null, `Questão ${q.numero} — ${q.titulo}: `));
+        if (!miss.length || q.bonus) continue;          // a missed bonus question is not "a revisar"
+        const li = el("li"); li.appendChild(el("b", null, `${qLabel(q).num} — ${qLabel(q).tit}: `));
         li.appendChild(document.createTextNode(q.missing ? "não respondida."
           : miss.map((c) => (c.detail || c.label).replace(/\.\s*$/, "")).join("; ") + "."));
         ul.appendChild(li);
@@ -2232,7 +2244,7 @@
       for (const q of ex.questions) {
         const c = el("div", "card rp-qcard"); c.id = `rpq-${ex.runId}-${q.numero}`;
         const head = el("div", "rp-qhead");
-        const left = el("div"); left.appendChild(el("div", "rp-qtitle", `Questão ${q.numero} · ${q.titulo}`));
+        const left = el("div"); left.appendChild(el("div", "rp-qtitle", `${qLabel(q).num} · ${qLabel(q).tit}`));
         if (q.grader) left.appendChild(el("div", "rp-grader", "Corrigida por " + q.grader));
         if (q.praticar && q.praticar.length) {
           const pr = el("div", "rp-prat"); pr.appendChild(exFrag(q.praticar, "Para praticar: ", ".")); left.appendChild(pr);
