@@ -20,16 +20,16 @@ the last version counts.
   Function that stores answers and enforces the time window (using server time).
 - **Questions live in the database**, created and edited from the admin panel — **not in this
   repo**, so they aren't visible before class.
-- **Analysis (optional):** the admin panel can produce an anonymized summary of the most common
-  mistakes per question via an LLM. Only anonymous answers are sent; no names or e-mails leave
-  the backend.
+- **Staff sign in with Google only** (an allowlist of e-mails in the `staff` table). Students
+  need no account and no code: the open activity and its time window are the only gate.
+- **No answer is sent to an external AI service** — the answers stay in the backend.
 
 ## Repository contents
 
 | Path | What it is |
 |---|---|
 | `index.html` | The student activity page |
-| `admin.html` | Teacher control panel — open/close activities, author questions, run analysis |
+| `admin.html` | Teacher control panel — open/close activities, author questions, download answers |
 | `supabase/` | Database schema and the Edge Function (`functions/submit`) |
 | `export.py` | Download an activity's answers to a CSV (run locally, standard-library Python) |
 | `correcao.html` | Grading page — review one question across all students, keyboard-driven |
@@ -39,8 +39,8 @@ the last version counts.
 
 ## Notes
 
-- **No secrets** are stored in this repo — access codes and API keys live only as Supabase
-  secrets. **No questions or student answers** are stored here either.
+- **No secrets** are stored in this repo — the database service key lives only as a Supabase
+  secret (the public anon key in the pages is public by design and cannot reach any table). **No questions or student answers** are stored here either.
 - Deployment/configuration details are kept separately from this public repo.
 
 ## Correcting handwritten work
@@ -56,9 +56,9 @@ How the work is split:
   up, transcribed and pre-graded by local models. No image is sent anywhere.
 - **In the browser**: each answer is reviewed next to its scan, with a proposed
   score and a justification already written. One key accepts it.
-- **Interactively**: fixing a transcription or re-weighting the barème asks
-  Gemini for a fresh proposal — anonymised text only, the same rule the analysis
-  feature already follows.
+- **Interactively**: a transcription can be fixed in place, and re-weighting the
+  barème reprices every pending answer instantly. Nothing is sent to an external
+  AI service from the browser or the backend.
 
 Two design points worth knowing before reading the code:
 
