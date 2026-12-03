@@ -49,7 +49,9 @@ ALPH = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 TYPE_TITLE = {"contra_modelo": "Contra-modelo", "consistencia": "Consistência de especificação",
               "formalizacao": "Formalização e equivalência", "resolucao": "Resolução (dedução natural)"}
 # graded under a cancelled matrícula; the active one (with the e-mail) is used
-MATRICULA_FIX = {}   # private fixes live in dados/pipeline/matricula_fix.json
+# (old matrícula -> active one). Personal data: kept in the private, untracked dados/ folder.
+_FIX = os.path.join(DADOS, "pipeline", "matricula_fix.json")
+MATRICULA_FIX = json.load(open(_FIX)) if os.path.exists(_FIX) else {}
 
 def norm_code(c):
     return re.sub(r"[^A-Z0-9]", "", c.upper())
