@@ -15,14 +15,13 @@
 //    { action:"importFromQuiz", runId, title, quizId }                   [teacher]
 //    { action:"getRubric",      runId }
 //    { action:"saveRubric",     runId, questionId, question?, criteria } [teacher]
-//    { action:"proposeRubric",  runId, questionId }                      [teacher]
 //    { action:"queue",          runId, questionId, order? }
 //    { action:"commit",         itemId, score, justification, criteria, kind }
-//    { action:"regrade",        itemId, transcription? }
+//    { action:"saveTranscription", itemId, transcription }
 //    { action:"exportRows",     runId }
 //    { action:"reportStatus",   runId }        student report: state, links, progress
-//    { action:"publishReport",  runId, published, title?, notaBase? }
-//    { action:"linkStudent",    email, matricula }   quiz e-mail -> matrícula (reports)
+//    { action:"publishReport",  runId, published, title?, notaBase? }    [teacher]
+//    { action:"linkStudent",    email, matricula }   quiz e-mail -> matrícula (reports) [teacher]
 //    { action:"history",        itemId }             every grade change of one answer (read-only)
 //
 //  THE ONE RULE THAT SHAPES EVERYTHING: the grading model never emits a score.
@@ -31,7 +30,6 @@
 //  instant, free, and applied to every answer still pending. Answers a human
 //  has already decided keep their committed score forever.
 //
-//  Secrets (Edge Functions -> Secrets): GEMINI_API_KEY (optional GEMINI_MODEL).
 //  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected automatically.
 // ============================================================
 
@@ -78,11 +76,14 @@ async function rows(path: string): Promise<any[]> {
   return (await res.json().catch(() => [])) as any[];
 }
 
-// PostgREST caps a response at 1000 rows: page through bigger reads.
+// PostgREST caps a response at 1000 rows: page through bigger reads. A failed
+// request throws (-> error 500) instead of silently returning a partial list.
 async function rowsAll(path: string): Promise<any[]> {
   const out: any[] = [];
   for (let off = 0; ; off += 1000) {
-    const r = await rows(`${path}&limit=1000&offset=${off}`);
+    const res = await db(`${path}&limit=1000&offset=${off}`);
+    if (!res.ok) throw new Error(`read failed: ${res.status}`);
+    const r = (await res.json()) as any[];
     out.push(...r);
     if (r.length < 1000) return out;
   }
@@ -110,11 +111,9 @@ async function authStaff(
   return role ? { email, role } : { denied: true };
 }
 
-// Teachers own the run structure (create/import runs). Monitors are trusted
-// collaborators: besides grading, they may also build/edit the barème
-// (saveRubric/proposeRubric) — barème edits only re-price still-pending items,
-// never a committed human grade.
-const TEACHER_ACTIONS = new Set(["saveRun", "importFromQuiz"]);
+// Monitors grade (queue, commit, history, export); preparing a correction
+// (runs, imports, barème) and publishing/linking reports is for teachers.
+const TEACHER_ACTIONS = new Set(["saveRun", "importFromQuiz", "saveRubric", "publishReport", "linkStudent"]);
 
 // ---------- rate limiting (same DB-backed scheme as the quiz function) ----------
 // This endpoint runs with "Verify JWT" off, so it is publicly reachable and does
@@ -163,94 +162,6 @@ function priceProposal(verdicts: any, defs: any[]): { score: number; max: number
   return { score: Math.round(score * 100) / 100, max: Math.round(max * 100) / 100, breakdown };
 }
 
-// ---------- Gemini (interactive re-grading only; the bulk pass runs locally) ----------
-async function gemini(prompt: string, schema: any): Promise<any | { error: string; detail?: string }> {
-  const key = Deno.env.get("GEMINI_API_KEY");
-  if (!key) return { error: "GEMINI_API_KEY não configurada" };
-  const model = Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest";
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.2, maxOutputTokens: 4096,
-          responseMimeType: "application/json", responseSchema: schema,
-        },
-      }),
-    },
-  );
-  if (!res.ok) return { error: "Falha no LLM", detail: (await res.text()).slice(0, 300) };
-  const data = await res.json();
-  const text = (data?.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("").trim();
-  try { return JSON.parse(text); } catch { return { error: "Resposta do LLM ilegível" }; }
-}
-
-// Shared preamble: the grading contract. Kept identical to the local pipeline's
-// prompt (pipeline/prompts.py) so a re-grade never disagrees with the batch
-// pass for reasons of wording.
-function gradingPrompt(q: any, defs: any[], answer: string): string {
-  return [
-    "Você corrige provas de DCC638 (Introdução à Lógica Computacional), em português.",
-    "Avalie a resposta de UM aluno segundo os critérios abaixo.",
-    "",
-    "REGRAS:",
-    "- Você NÃO atribui nota. Diga apenas, para cada critério, se ele foi satisfeito.",
-    "- Dê crédito pelo que a resposta CONSEGUE, não por ela coincidir com a resposta de referência.",
-    "  Caminhos alternativos válidos valem integralmente.",
-    "- PRIMEIRO, liste em `itens_respondidos` quais itens (a, b, c) a folha de fato aborda:",
-    "  um item entra na lista se houver qualquer tentativa dele, mesmo errada.",
-    "- Critérios de um item que NÃO está nessa lista são automaticamente NÃO satisfeitos —",
-    "  a folha não traz evidência deles. Não presuma que o aluno respondeu noutro lugar.",
-    "- Para os itens QUE ESTÃO na lista, avalie cada critério conferindo linha a linha, e",
-    "  cite em `note` o trecho exato que comprova quando marcar satisfeito. Se o aluno",
-    "  escreveu o nome de uma lei ao lado dos passos, o critério das leis ESTÁ satisfeito.",
-    "- A transcrição vem de reconhecimento automático de manuscrito e ERRA com frequência.",
-    "  Quando um trecho parecer erro de LEITURA e não erro do aluno, corrija-o mentalmente e",
-    "  avalie a resposta como se estivesse transcrita certa — dê o benefício da dúvida ao aluno.",
-    "  É muito mais provável que a máquina tenha lido errado do que o aluno ter escrito um",
-    "  símbolo absurdo.",
-    "  Sinais típicos: um símbolo que quebra uma cadeia coerente; uma variável que troca de",
-    "  nome no meio da linha (x lido como n); ∧ e ∨, → e ←, p e q invertidos; parênteses perdidos.",
-    "  LIMITE: isto vale para trechos ILEGÍVEIS ou implausíveis, não para respostas coerentes e",
-    "  simplesmente erradas. Se a resposta faz sentido do começo ao fim e está errada, é erro",
-    "  do ALUNO — não a conserte.",
-    "  Sempre que aplicar essa correção, comece a justificativa com \"[transcrição]\" e diga o",
-    "  que assumiu, para o corretor conferir o manuscrito.",
-    "- Na justificativa (2 a 3 frases, português): diga o que está certo, aponte o erro exato",
-    "  e ONDE ele está, para o corretor localizar sem reler tudo.",
-    "- Símbolos matemáticos em LaTeX entre cifrões, como no enunciado.",
-    "",
-    `ENUNCIADO:\n${q.prompt || "(sem enunciado)"}`,
-    q.reference ? `\nRESPOSTA DE REFERÊNCIA:\n${q.reference}` : "",
-    q.guidance ? `\nORIENTAÇÕES DO PROFESSOR:\n${q.guidance}` : "",
-    "\nCRITÉRIOS:",
-    ...defs.map((d) => `- ${d.key}: ${d.label}${d.detail ? " — " + d.detail : ""}`),
-    `\nRESPOSTA DO ALUNO (transcrita):\n${answer || "(em branco)"}`,
-  ].filter(Boolean).join("\n");
-}
-
-function gradingSchema(defs: any[]) {
-  const props: any = {};
-  for (const d of defs) {
-    props[d.key] = {
-      type: "object",
-      properties: { met: { type: "boolean" }, note: { type: "string" } },
-      required: ["met"],
-    };
-  }
-  return {
-    type: "object",
-    properties: {
-      itens_respondidos: { type: "array", items: { type: "string" } },
-      criteria: { type: "object", properties: props, required: defs.map((d) => d.key) },
-      justification: { type: "string" },
-    },
-    required: ["criteria", "justification"],
-  };
-}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -260,12 +171,15 @@ Deno.serve(async (req) => {
   try { p = await req.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
   const action = p.action;
 
-  const ip = clientIp(req);
-  if (await rateCount(`corr:${ip}`, ADMIN_WINDOW_SEC) >= ADMIN_MAX_FAILS) {
-    return json({ error: "Muitas tentativas. Aguarde alguns minutos e tente de novo." }, 429);
-  }
+  // Authenticate FIRST: a valid staff session is never throttled; the per-IP
+  // counter only gates failed attempts (else anyone on the same network could
+  // lock the graders out with a few bad calls).
   const who = await authStaff(req);
   if (!who) {
+    const ip = clientIp(req);
+    if (await rateCount(`corr:${ip}`, ADMIN_WINDOW_SEC) >= ADMIN_MAX_FAILS) {
+      return json({ error: "Muitas tentativas. Aguarde alguns minutos e tente de novo." }, 429);
+    }
     await rateHit(`corr:${ip}`);   // only failed auth counts toward the lockout
     return json({ error: "unauthenticated", message: "Faça login com a sua conta Google." }, 403);
   }
@@ -336,11 +250,13 @@ Deno.serve(async (req) => {
     }
 
     // last submission per (student, question) wins — same rule as the export
-    const subs = await rows(
+    // (paged: 13 of the 20 activities of 2026.2 have more than 1000 submissions, and a
+    // single read silently dropped the NEWEST ones)
+    const subs = await rowsAll(
       `submissions?quiz_id=eq.${enc(quizId)}` +
-      `&select=student_name,student_email,question_id,answer,image_ids,created_at&order=created_at`,
+      `&select=student_name,student_email,question_id,answer,image_ids,created_at&order=created_at,id`,
     );
-    const imgs = await rows(`answer_images?quiz_id=eq.${enc(quizId)}&select=id,path`);
+    const imgs = await rowsAll(`answer_images?quiz_id=eq.${enc(quizId)}&select=id,path&order=id`);
     const pathById: Record<string, string> = {};
     for (const r of imgs) pathById[String(r.id)] = r.path;
 
@@ -463,66 +379,6 @@ Deno.serve(async (req) => {
     return json({ ok: true }, 200);
   }
 
-  // Draft a barème from the question plus a sample of real answers. The teacher
-  // edits it afterwards; this only saves the blank-page problem.
-  if (action === "proposeRubric") {
-    const runId = String(p.runId || ""), qid = String(p.questionId || "");
-    const q = (await rows(
-      `correction_questions?run_id=eq.${enc(runId)}&question_id=eq.${enc(qid)}&select=*`,
-    ))[0];
-    if (!q) return json({ error: "Questão não encontrada" }, 404);
-
-    const its = await rows(
-      `correction_items?run_id=eq.${enc(runId)}&question_id=eq.${enc(qid)}` +
-      `&select=transcription,typed_answer&limit=60`,
-    );
-    const samples = its
-      .map((i: any) => (i.transcription || i.typed_answer || "").replace(/\s+/g, " ").slice(0, 500))
-      .filter((s: string) => s.length > 2).slice(0, 40);
-
-    const total = Number(p.totalPoints) || 6;
-    const prompt = [
-      "Você monta o barema de uma questão de DCC638 (Introdução à Lógica Computacional), em português.",
-      `A questão vale ${total} pontos no total.`,
-      "",
-      "Proponha de 3 a 6 critérios de correção, tais que:",
-      "- a soma dos pontos seja exatamente o total da questão;",
-      "- cada critério seja verificável objetivamente por quem lê a resposta;",
-      "- os critérios distingam os ERROS QUE OS ALUNOS REALMENTE COMETERAM (veja as respostas abaixo);",
-      "- itens mais difíceis da questão valham mais;",
-      "- pontos em múltiplos de 0,5.",
-      "Para cada critério dê: `key` (slug minúsculo com _), `label` (curto), `detail` (o que exatamente",
-      "o aluno precisa fazer para ganhar o ponto) e `points`.",
-      "",
-      `ENUNCIADO:\n${q.prompt}`,
-      q.reference ? `\nRESPOSTA DE REFERÊNCIA:\n${q.reference}` : "",
-      samples.length ? `\nAMOSTRA DE RESPOSTAS DOS ALUNOS:\n${samples.map((s) => "- " + s).join("\n")}` : "",
-    ].filter(Boolean).join("\n");
-
-    const out = await gemini(prompt, {
-      type: "object",
-      properties: {
-        criteria: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              key: { type: "string" }, label: { type: "string" },
-              detail: { type: "string" }, points: { type: "number" },
-            },
-            required: ["key", "label", "detail", "points"],
-          },
-        },
-      },
-      required: ["criteria"],
-    });
-    if (out?.error) return json(out, 502);
-    const criteria = (out.criteria || []).map((c: any) => ({
-      key: String(c.key || "").toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 60),
-      label: c.label || "", detail: c.detail || "", points: Number(c.points) || 0,
-    })).filter((c: any) => c.key);
-    return json({ ok: true, criteria }, 200);
-  }
 
   // ---------------- the review queue ----------------
   if (action === "queue") {
@@ -664,20 +520,21 @@ Deno.serve(async (req) => {
     return json({ ok: true }, 200);
   }
 
-  // Fix a transcription and/or ask for a fresh proposal for one answer.
-  if (action === "regrade") {
+  // Fix a transcription (no AI call: answers are never sent to an external model).
+  if (action === "saveTranscription") {
     const itemId = Number(p.itemId);
     if (!Number.isFinite(itemId)) return json({ error: "itemId inválido" }, 400);
-    const item = (await rows(`correction_items?id=eq.${itemId}&select=*`))[0];
+    if (typeof p.transcription !== "string" || p.transcription.length > 20000) {
+      return json({ error: "Transcrição inválida" }, 400);
+    }
+    const item = (await rows(`correction_items?id=eq.${itemId}&select=id,transcription`))[0];
     if (!item) return json({ error: "Resposta não encontrada" }, 404);
-
-    let answer = item.transcription || item.typed_answer || "";
-    if (typeof p.transcription === "string" && p.transcription !== item.transcription) {
-      answer = p.transcription;
-      await db(`correction_items?id=eq.${itemId}`, {
+    if (p.transcription !== item.transcription) {
+      const u = await db(`correction_items?id=eq.${itemId}`, {
         method: "PATCH", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ transcription: answer, transcription_edited: true }),
+        body: JSON.stringify({ transcription: p.transcription, transcription_edited: true }),
       });
+      if (!u.ok) return json({ error: "Falha ao salvar a transcrição" }, 500);
       await db(`correction_events`, {
         method: "POST", headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
@@ -686,34 +543,7 @@ Deno.serve(async (req) => {
         }),
       });
     }
-
-    const q = (await rows(
-      `correction_questions?run_id=eq.${enc(item.run_id)}&question_id=eq.${enc(item.question_id)}&select=*`,
-    ))[0] || {};
-    const defs = await rows(
-      `correction_criteria?run_id=eq.${enc(item.run_id)}&question_id=eq.${enc(item.question_id)}` +
-      `&active=eq.true&select=*&order=position`,
-    );
-    if (!defs.length) return json({ error: "Defina o barema desta questão primeiro" }, 400);
-
-    const out = await gemini(gradingPrompt(q, defs, answer), gradingSchema(defs));
-    if (out?.error) return json(out, 502);
-
-    const model = Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest";
-    await db(`correction_proposals`, {
-      method: "POST", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        item_id: itemId, criteria: out.criteria || {},
-        justification: out.justification || "", model, source: "regrade",
-      }),
-    });
-    const priced = priceProposal(out.criteria || {}, defs);
-    return json({
-      ok: true, transcription: answer,
-      proposal: { criteria: out.criteria, justification: out.justification, model,
-                  source: "regrade", score: priced.score, breakdown: priced.breakdown },
-      max: priced.max,
-    }, 200);
+    return json({ ok: true, transcription: p.transcription }, 200);
   }
 
   // ---------------- export ----------------
@@ -778,7 +608,7 @@ Deno.serve(async (req) => {
     }
 
     const rr = (await rows(`report_runs?run_id=eq.${enc(runId)}&select=*`))[0] || null;
-    const linked = new Set((await rows(`report_students?run_id=eq.${enc(runId)}&select=student_key&limit=5000`))
+    const linked = new Set((await rowsAll(`report_students?run_id=eq.${enc(runId)}&select=student_key&order=student_key`))
       .map((r: any) => r.student_key));
     // graded = items with a current human decision
     const evs = await rowsAll(`correction_events?select=item_id,kind,correction_items!inner(run_id)` +

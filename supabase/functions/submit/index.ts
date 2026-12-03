@@ -19,7 +19,6 @@
 //  the whole semester's history is preserved. Only ONE quiz is open at a
 //  time; the student page asks for "the open quiz" and needs no quiz id.
 //
-//  Secrets (Edge Functions -> Secrets): GEMINI_API_KEY (optional GEMINI_MODEL).
 //  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected automatically.
 // ============================================================
 
@@ -35,7 +34,7 @@ const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const BUCKET = "answers"; // private Storage bucket for photo answers
 const ADMIN_ACTIONS = new Set([
   "open", "close", "status", "listQuizzes", "getQuiz", "saveQuiz", "renameQuiz",
-  "setArchived", "analyze", "getAnswers", "generateCorrection",
+  "setArchived", "getAnswers",
   "lockRoster", "lockOverride",
 ]);
 
@@ -65,6 +64,19 @@ async function getQuiz(quizId: string) {
   return rows[0] ?? null;
 }
 
+// PostgREST returns at most 1000 rows per request: read page by page. null = a
+// request failed (callers must report it, never treat it as "no rows").
+async function allRows(path: string): Promise<any[] | null> {
+  const out: any[] = [];
+  for (let off = 0; ; off += 1000) {
+    const r = await db(`${path}&limit=1000&offset=${off}`);
+    if (!r.ok) return null;
+    const page = await r.json();
+    out.push(...page);
+    if (page.length < 1000) return out;
+  }
+}
+
 // Upper bound on any quiz/question duration: a typo guard only (an extra zero),
 // not a policy — a quiz may stay open for days.
 const MAX_DURATION_MIN = 30 * 24 * 60;
@@ -92,17 +104,21 @@ function maxDurationMinutes(quiz: any): number {
 }
 // Is a specific question still accepting submissions? (also the global gate: a
 // question with no own clock closes exactly when the global window ends.)
-function questionOpen(quiz: any, qid: string): boolean {
+// `graceMs` extends a deadline past the time SHOWN to students: the page sends the
+// last unsent answers exactly when its clock hits zero, and they reach the server
+// a little later (latency). A manual close (force_closed) has no grace.
+function questionOpen(quiz: any, qid: string, graceMs = 0): boolean {
   if (!quiz.opened_at || quiz.force_closed) return false;
   const ends = new Date(quiz.opened_at).getTime() + qDurationMinutes(quiz, qid) * 60000;
-  return Date.now() < ends;
+  return Date.now() < ends + graceMs;
 }
 
-function windowState(quiz: any): { isOpen: boolean; endsAt: string | null } {
+function windowState(quiz: any, graceMs = 0): { isOpen: boolean; endsAt: string | null } {
   if (!quiz.opened_at || quiz.force_closed) return { isOpen: false, endsAt: null };
   const ends = new Date(quiz.opened_at).getTime() + maxDurationMinutes(quiz) * 60000;
-  return { isOpen: Date.now() < ends, endsAt: new Date(ends).toISOString() };
+  return { isOpen: Date.now() < ends + graceMs, endsAt: new Date(ends).toISOString() };
 }
+const SUBMIT_GRACE_MS = 30000; // accepted up to 30 s after the deadline shown on the page
 
 async function getOpenQuiz() {
   const res = await db(
@@ -203,8 +219,11 @@ async function lockStatus(quiz: any, email: string) {
 async function acceptSubmission(
   quiz: any, qid: string, email: string,
 ): Promise<{ open: boolean; scope?: string; message?: string }> {
-  if (!questionOpen(quiz, qid)) {
-    const scope = windowState(quiz).isOpen ? "question" : "quiz";
+  if (quiz.force_closed) {
+    return { open: false, scope: "quiz", message: "A atividade foi encerrada pelo professor." };
+  }
+  if (!questionOpen(quiz, qid, SUBMIT_GRACE_MS)) {
+    const scope = windowState(quiz, SUBMIT_GRACE_MS).isOpen ? "question" : "quiz";
     return { open: false, scope,
       message: scope === "quiz" ? "O tempo do quiz terminou." : "O tempo desta questão terminou." };
   }
@@ -328,8 +347,8 @@ async function authStaff(
   return role ? { email, role } : { denied: true };
 }
 
-// Every staff member in the `staff` allowlist (teacher or monitor) may perform
-// all admin actions; the role is kept for reference/audit only.
+// Every admin action here is for role "teacher" only (checked in the handler);
+// monitors only use the correction function.
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -346,12 +365,15 @@ Deno.serve(async (req) => {
 
   // ================= STAFF (teachers + monitors) =================
   if (ADMIN_ACTIONS.has(action) || action === "whoami") {
-    const ip = clientIp(req);
-    if (await rateCount(`admin:${ip}`, ADMIN_WINDOW_SEC) >= ADMIN_MAX_FAILS) {
-      return json({ error: "Muitas tentativas. Aguarde alguns minutos e tente de novo." }, 429);
-    }
+    // Authenticate FIRST: a valid staff session is never throttled. The per-IP
+    // counter only applies to failed attempts — otherwise anyone on the same
+    // network (e.g. the classroom Wi-Fi) could lock the staff out with 8 bad calls.
     const who = await authStaff(req);
     if (!who) {
+      const ip = clientIp(req);
+      if (await rateCount(`admin:${ip}`, ADMIN_WINDOW_SEC) >= ADMIN_MAX_FAILS) {
+        return json({ error: "Muitas tentativas. Aguarde alguns minutos e tente de novo." }, 429);
+      }
       await rateHit(`admin:${ip}`); // count only failed auth toward the lockout
       return json({ error: "unauthenticated", message: "Faça login com a sua conta Google." }, 403);
     }
@@ -361,6 +383,12 @@ Deno.serve(async (req) => {
     }
     if (action === "whoami") {
       return json({ ok: true, email: who.email, role: who.role }, 200);
+    }
+    // Activities (open/close/edit/rename/archive, answers, reopen decisions) are
+    // managed by teachers only; monitors work in the correction page.
+    if (who.role !== "teacher") {
+      return json({ error: "somente_docentes",
+        message: "Apenas docentes podem gerenciar as atividades. Monitores usam a página de correção." }, 403);
     }
 
     if (action === "listQuizzes") {
@@ -393,6 +421,7 @@ Deno.serve(async (req) => {
           questions: quiz.questions, durationMinutes: quiz.duration_minutes,
           inClassMinutes: quiz.in_class_minutes ?? null,
           showProofTools: quiz.show_proof_tools === true,
+          isOpen: windowState(quiz).isOpen,   // the editor warns that changes are live
         },
       }, 200);
     }
@@ -445,116 +474,6 @@ Deno.serve(async (req) => {
         }));
       }
       return json({ ok: true, quizId, submissions, images }, 200);
-    }
-
-    // LLM-drafted correction (gabarito) — text answers only, like analyze.
-    // Returns structured JSON per question; the browser renders/edits it and
-    // prints the PDF. Google-only (reads student answers).
-    if (action === "generateCorrection") {
-      const quiz = await getQuiz(p.quizId);
-      if (!quiz) return json({ error: "Quiz not found" }, 404);
-
-      const res = await db(
-        `submissions?quiz_id=eq.${encodeURIComponent(p.quizId)}` +
-        `&select=student_email,student_name,question_id,answer,created_at&order=created_at`,
-      );
-      if (!res.ok) return json({ error: "Falha ao ler respostas" }, 500);
-      const rows = await res.json();
-      const latest: Record<string, Record<string, string>> = {};
-      for (const r of rows) {
-        const w2 = ((r.student_email || r.student_name || "anon") as string).toLowerCase();
-        (latest[w2] ??= {})[r.question_id] = r.answer;
-      }
-      const byQ: Record<string, string[]> = {};
-      for (const w2 in latest) for (const qid in latest[w2]) (byQ[qid] ??= []).push(latest[w2][qid]);
-      const studentCount = Object.keys(latest).length;
-
-      const orderedQ: string[] = (quiz.questions || []).map((q: any) => q.id);
-      const qmap: Record<string, string> = {};
-      for (const q of (quiz.questions || [])) qmap[q.id] = q.prompt;
-
-      const BASE =
-        "Você é um assistente pedagógico do curso DCC638 (Introdução à Lógica Computacional), " +
-        "em português formal. Gere uma CORREÇÃO (gabarito comentado) voltada aos ALUNOS. Para CADA " +
-        "questão produza: (1) \"solucao\": a resposta curta e CORRETA (concisa; mostre passos só " +
-        "quando essenciais); (2) \"nota_tipo\": \"erro\" se houver um erro claro e recorrente nas " +
-        "respostas, senão \"dica\"; (3) \"nota\": um bloco CURTO com a MENSAGEM PEDAGÓGICA PRINCIPAL " +
-        "da questão — o que o aluno deve LEMBRAR dela. A nota NÃO é análise estatística: NÃO diga " +
-        "quantos alunos acertaram ou erraram; foque no conceito (ou no erro conceitual) de forma " +
-        "clara e concisa. Escreva os símbolos matemáticos em UNICODE (∀ ∃ ¬ ∧ ∨ → ↔ ≡ ⊕ ∈ ≥ ≤ ≠), " +
-        "NUNCA LaTeX nem cifrões. Use \"demonstração/demonstrar\", nunca \"prova/provar\". Seja conciso.";
-
-      let prompt = BASE + "\n";
-      if (typeof p.instructions === "string" && p.instructions.trim()) {
-        prompt += `\nInstruções adicionais do professor (siga-as):\n${p.instructions.trim().slice(0, 4000)}\n`;
-      }
-      if (Array.isArray(p.previous) && p.previous.length) {
-        prompt += "\nVersão anterior (refine conforme as instruções; mantenha o que estiver bom):\n" +
-          JSON.stringify(p.previous).slice(0, 12000) + "\n";
-      }
-      prompt += "\nQuestões e respostas dos alunos:\n";
-      for (const qid of orderedQ) {
-        prompt += `\n### ${qid}\nEnunciado:\n${qmap[qid]}\n`;
-        const answers = byQ[qid] || [];
-        prompt += `Respostas (${answers.length}):\n`;
-        for (const a of answers.slice(0, 150)) prompt += `- ${String(a).replace(/\s+/g, " ").slice(0, 700)}\n`;
-      }
-
-      const geminiKey = Deno.env.get("GEMINI_API_KEY");
-      if (!geminiKey) return json({ error: "GEMINI_API_KEY não configurada" }, 500);
-      const model = Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest";
-      const schema = {
-        type: "object",
-        properties: {
-          questions: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                id: { type: "string" },
-                solucao: { type: "string" },
-                nota_tipo: { type: "string", enum: ["dica", "erro"] },
-                nota: { type: "string" },
-              },
-              required: ["id", "solucao", "nota_tipo", "nota"],
-            },
-          },
-        },
-        required: ["questions"],
-      };
-      const gres = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.3, maxOutputTokens: 4096,
-              responseMimeType: "application/json", responseSchema: schema,
-            },
-          }),
-        },
-      );
-      if (!gres.ok) {
-        const detail = (await gres.text()).slice(0, 300);
-        return json({ error: "Falha ao gerar correção (LLM)", detail }, 502);
-      }
-      const gdata = await gres.json();
-      const rawText = (gdata?.candidates?.[0]?.content?.parts || []).map((pt: any) => pt.text || "").join("").trim();
-      let parsed: any = null;
-      try { parsed = JSON.parse(rawText); } catch { /* leave null */ }
-      const byId: Record<string, any> = {};
-      for (const q of (parsed?.questions || [])) if (q && q.id) byId[q.id] = q;
-
-      const questions = orderedQ.map((qid) => ({
-        id: qid,
-        enunciado: qmap[qid] || "",
-        solucao: byId[qid]?.solucao || "",
-        nota_tipo: byId[qid]?.nota_tipo === "erro" ? "erro" : "dica",
-        nota: byId[qid]?.nota || "",
-      }));
-      return json({ ok: true, title: quiz.title, questions, students: studentCount }, 200);
     }
 
     if (action === "saveQuiz") {
@@ -612,13 +531,18 @@ Deno.serve(async (req) => {
       let r: Response;
       if (existing) {
         // snapshot the CURRENT content before overwriting — nothing is ever lost
-        await db(`quiz_history`, {
+        // (and if the snapshot fails, the edit is refused rather than losing it)
+        const hist = await db(`quiz_history`, {
           method: "POST", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({
             quiz_id: existing.id, title: existing.title,
             description: existing.description, questions: existing.questions,
+            duration_minutes: existing.duration_minutes, in_class_minutes: existing.in_class_minutes,
+            show_proof_tools: existing.show_proof_tools, ends_at_fixed: existing.ends_at_fixed ?? null,
+            replaced_by: who.email,
           }),
         });
+        if (!hist.ok) return json({ error: "Falha ao guardar a versão anterior — nada foi alterado." }, 500);
         r = await db(`quizzes?id=eq.${encodeURIComponent(quizId)}`, {
           method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(body),
         });
@@ -638,19 +562,20 @@ Deno.serve(async (req) => {
         return json({ error: "Novo ID inválido (letras minúsculas, números e hífens)" }, 400);
       }
       if (oldId === newId) return json({ ok: true }, 200);
-      if (!(await getQuiz(oldId))) return json({ error: "Quiz de origem não encontrado" }, 404);
+      const old = await getQuiz(oldId);
+      if (!old) return json({ error: "Quiz de origem não encontrado" }, 404);
       if (await getQuiz(newId)) return json({ error: "Já existe um quiz com esse ID" }, 409);
-      // migrate the answers first, then the quiz row, so nothing is orphaned
-      const s = await db(`submissions?quiz_id=eq.${encodeURIComponent(oldId)}`, {
-        method: "PATCH", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ quiz_id: newId }),
+      // Students' open pages hold the id: renaming a live activity would make
+      // every one of their sends fail.
+      if (windowState(old).isOpen) {
+        return json({ error: "aberto", message: "Feche a atividade antes de mudar o ID." }, 409);
+      }
+      // One transaction (supabase/quiz_admin_2026_12.sql): answers, photos,
+      // "entrega em aula" choices/reopenings and history move together, or nothing does.
+      const r = await db(`rpc/rename_quiz`, {
+        method: "POST", body: JSON.stringify({ old_id: oldId, new_id: newId }),
       });
-      if (!s.ok) return json({ error: "Falha ao migrar respostas" }, 500);
-      const r = await db(`quizzes?id=eq.${encodeURIComponent(oldId)}`, {
-        method: "PATCH", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ id: newId }),
-      });
-      if (!r.ok) return json({ error: "Falha ao renomear (respostas já migradas)" }, 500);
+      if (!r.ok) return json({ error: "Falha ao renomear (nada foi alterado)." }, 500);
       return json({ ok: true }, 200);
     }
 
@@ -670,30 +595,30 @@ Deno.serve(async (req) => {
     if (action === "lockRoster") {
       const quiz = await getQuiz(p.quizId);
       if (!quiz) return json({ error: "Quiz not found" }, 404);
-      const sres = await db(
+      const subs = await allRows(
         `submissions?quiz_id=eq.${encodeURIComponent(p.quizId)}` +
-        `&select=student_name,student_email,question_id,answer,image_ids,created_at&order=created_at`,
+        `&select=student_name,student_email,question_id,answer,image_ids,created_at&order=created_at,id`,
       );
-      const subs = sres.ok ? await sres.json() : [];
+      const choices = await allRows(
+        `lock_choices?quiz_id=eq.${encodeURIComponent(p.quizId)}&order=created_at.desc,id.desc&select=student_email,question_id`,
+      );
+      const overrides = await allRows(
+        `lock_overrides?quiz_id=eq.${encodeURIComponent(p.quizId)}&order=created_at.desc,id.desc&select=student_email,kind,granted`,
+      );
+      if (!subs || !choices || !overrides) return json({ error: "Falha ao ler o banco de dados." }, 500);
       const byStu: Record<string, any[]> = {}; const names: Record<string, string> = {};
       for (const s of subs) {
         const e = (s.student_email || "").toLowerCase();
         (byStu[e] ??= []).push(s);
         if (s.student_name) names[e] = s.student_name;
       }
-      const cres = await db(
-        `lock_choices?quiz_id=eq.${encodeURIComponent(p.quizId)}&order=created_at.desc&select=student_email,question_id`,
-      );
       const choice: Record<string, string> = {};
-      for (const r of (cres.ok ? await cres.json() : [])) {
+      for (const r of choices) {
         const e = (r.student_email || "").toLowerCase();
         if (!(e in choice)) choice[e] = r.question_id;
       }
-      const ores = await db(
-        `lock_overrides?quiz_id=eq.${encodeURIComponent(p.quizId)}&order=created_at.desc&select=student_email,kind,granted`,
-      );
       const ov: Record<string, Record<string, boolean>> = {};
-      for (const r of (ores.ok ? await ores.json() : [])) {
+      for (const r of overrides) {
         const e = (r.student_email || "").toLowerCase();
         (ov[e] ??= {});
         if (!(r.kind in ov[e])) ov[e][r.kind] = r.granted === true;
@@ -735,80 +660,6 @@ Deno.serve(async (req) => {
       });
       if (!r.ok) return json({ error: "Falha ao registrar" }, 500);
       return json({ ok: true }, 200);
-    }
-
-    if (action === "analyze") {
-      const quiz = await getQuiz(p.quizId);
-      if (!quiz) return json({ error: "Quiz not found" }, 404);
-
-      const res = await db(
-        `submissions?quiz_id=eq.${encodeURIComponent(p.quizId)}` +
-        `&select=student_email,student_name,question_id,answer,created_at&order=created_at`,
-      );
-      if (!res.ok) return json({ error: "Falha ao ler respostas" }, 500);
-      const rows = await res.json();
-
-      // Keep only the latest answer per student per question, then DROP identity
-      // entirely — the LLM sees anonymous answers grouped by question, nothing else.
-      const latest: Record<string, Record<string, string>> = {};
-      for (const r of rows) {
-        const who = ((r.student_email || r.student_name || "anon") as string).toLowerCase();
-        (latest[who] ??= {})[r.question_id] = r.answer; // ordered oldest->newest, last wins
-      }
-      const byQ: Record<string, string[]> = {};
-      for (const who in latest) {
-        for (const qid in latest[who]) (byQ[qid] ??= []).push(latest[who][qid]);
-      }
-      const studentCount = Object.keys(latest).length;
-      const questionCount = Object.keys(byQ).length;
-      if (questionCount === 0) {
-        return json({ ok: true, summary: "Nenhuma resposta ainda.", students: 0, questions: 0 }, 200);
-      }
-
-      const qmap: Record<string, string> = {};
-      for (const q of (quiz.questions || [])) qmap[q.id] = q.prompt;
-
-      let prompt =
-        "Você é um assistente pedagógico. A seguir estão respostas ANÔNIMAS de alunos a uma " +
-        `atividade (\"${quiz.title}\"). Para cada questão, identifique de forma concisa e em ` +
-        "português, em Markdown: (1) os erros ou equívocos mais comuns, (2) o nível geral de " +
-        "compreensão, (3) o que o professor deveria revisar em aula. Organize por questão.\n" +
-        "FORMATO: use Markdown simples e escreva os símbolos matemáticos diretamente em Unicode " +
-        "(∀, ∃, ¬, ∧, ∨, →, ↔, ∈, ≥, ≤, ≠, ², ₙ). NÃO use LaTeX, NÃO use cifrões ($) nem \\\\comandos.\n";
-      for (const qid of Object.keys(byQ).sort()) {
-        prompt += `\n## ${qid}\n`;
-        if (qmap[qid]) prompt += `Enunciado:\n${qmap[qid]}\n\n`;
-        prompt += `Respostas dos alunos (${byQ[qid].length}):\n`;
-        for (const a of byQ[qid]) prompt += `- ${String(a).replace(/\s+/g, " ").slice(0, 1500)}\n`;
-      }
-
-      const geminiKey = Deno.env.get("GEMINI_API_KEY");
-      if (!geminiKey) return json({ error: "GEMINI_API_KEY não configurada" }, 500);
-      // Overridable via a GEMINI_MODEL secret, so a future Google model change
-      // is a secret edit, not a code change.
-      const model = Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest";
-      const gres = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: 4096 },
-          }),
-        },
-      );
-      if (!gres.ok) {
-        const detail = (await gres.text()).slice(0, 300);
-        return json({ error: "Falha na análise (LLM)", detail }, 502);
-      }
-      const gdata = await gres.json();
-      const summary = (gdata?.candidates?.[0]?.content?.parts || [])
-        .map((pt: any) => pt.text || "").join("").trim();
-      if (!summary) return json({ error: "A análise não retornou conteúdo" }, 502);
-
-      // Only the summary + counts go back to the browser — never the raw answers.
-      return json({ ok: true, summary, students: studentCount, questions: questionCount }, 200);
     }
 
     // open / close / status operate on a specific quiz
@@ -861,6 +712,12 @@ Deno.serve(async (req) => {
   // match by exact email, so "Fulano@x.com" in class and "fulano@x.com" at
   // night must be the same student (a real lockout on 07/10 came from this).
   if (typeof p.studentEmail === "string") p.studentEmail = p.studentEmail.trim().toLowerCase();
+  // A plain address only: quotes, commas, brackets etc. would break the PostgREST
+  // filters that later look students up by e-mail (e.g. report linking).
+  if (typeof p.studentEmail === "string" && p.studentEmail &&
+      !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(p.studentEmail)) {
+    return json({ error: "E-mail inválido. Use um endereço como nome@exemplo.com." }, 400);
+  }
   // No access code: anyone can load the open quiz and submit while it's open.
   // Timing (teacher opens/closes) + the per-student rate limit are the controls.
 
@@ -942,10 +799,13 @@ Deno.serve(async (req) => {
   if (action === "submit" || action === undefined) {
     const { quizId, studentName, studentEmail, questionId, answer, imageIds } = p;
     if (!quizId || !studentName || !studentEmail || !questionId || typeof answer !== "string") {
-      return json({ error: "Missing fields" }, 400);
+      return json({ error: "Campos obrigatórios ausentes." }, 400);
     }
-    if (studentName.length > 120 || studentEmail.length > 160 || answer.length > 10000) {
-      return json({ error: "Field too long" }, 400);
+    if (answer.length > 10000) {
+      return json({ error: "Resposta longa demais (máximo de 10.000 caracteres)." }, 400);
+    }
+    if (studentName.length > 120 || studentEmail.length > 160) {
+      return json({ error: "Nome ou e-mail longo demais." }, 400);
     }
     const quiz = await getQuiz(quizId);
     if (!quiz) return json({ error: "Quiz not found" }, 404);
@@ -964,6 +824,23 @@ Deno.serve(async (req) => {
     }
     await rateHit(bucket);
 
+    // Automatic sends (closing a tab, app in background, end of time) carry
+    // `baseAt`: the newest server version this page knows for the question. If a
+    // newer version exists (sent from another device or tab since), the old page's
+    // draft must not overwrite it. Manual "Enviar" is always accepted.
+    if (p.auto === true && typeof p.baseAt === "string" && !isNaN(Date.parse(p.baseAt))) {
+      const nr = await db(
+        `submissions?quiz_id=eq.${encodeURIComponent(quizId)}` +
+        `&student_email=eq.${encodeURIComponent(studentEmail)}` +
+        `&question_id=eq.${encodeURIComponent(questionId)}` +
+        `&created_at=gt.${encodeURIComponent(p.baseAt)}&select=id&limit=1`,   // as received: keeps the µs of created_at
+      );
+      if (nr.ok && (await nr.json()).length) {
+        return json({ error: "stale", message: "Uma versão mais recente desta resposta foi enviada " +
+          "de outro aparelho ou aba. Toque em Enviar para substituí-la por esta." }, 409);
+      }
+    }
+
     // Confirmed photos: keep only image ids that belong to THIS student + question
     // (students can only attach their own uploads; nothing here deletes anything).
     let validIds: number[] = [];
@@ -980,21 +857,22 @@ Deno.serve(async (req) => {
       }
     }
 
-    const r = await db(`submissions`, {
-      method: "POST", headers: { Prefer: "return=minimal" },
+    const r = await db(`submissions?select=created_at`, {
+      method: "POST", headers: { Prefer: "return=representation" },
       body: JSON.stringify({
         quiz_id: quizId, student_name: studentName, student_email: studentEmail,
         question_id: questionId, answer, image_ids: validIds,
       }),
     });
-    if (!r.ok) return json({ error: "Could not save answer" }, 500);
-    return json({ ok: true }, 200);
+    if (!r.ok) return json({ error: "Não foi possível salvar a resposta." }, 500);
+    const saved = await r.json().catch(() => []);
+    return json({ ok: true, at: saved[0]?.created_at ?? new Date().toISOString() }, 200);
   }
 
   if (action === "uploadImage") {
     const { quizId, studentName, studentEmail, questionId, imageBase64, mimeType } = p;
     if (!quizId || !studentName || !studentEmail || !questionId || typeof imageBase64 !== "string") {
-      return json({ error: "Missing fields" }, 400);
+      return json({ error: "Campos obrigatórios ausentes." }, 400);
     }
     const allowed = ["image/webp", "image/jpeg", "image/png"];
     if (!allowed.includes(mimeType)) return json({ error: "Tipo de imagem inválido" }, 400);

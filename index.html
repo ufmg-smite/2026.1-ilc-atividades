@@ -451,7 +451,16 @@
     // reload compares the draft against it: equal = already sent (shown as such,
     // not re-sent); different = genuinely unsent edits.
     function sentKey(qid) { return lsKey(qid) + ":sent"; }
-    function markSent(qid, text) { safeSet(sentKey(qid), text); }
+    // `at` = the server time of that accepted version. Automatic sends pass it back
+    // as `baseAt`, so a draft in an old tab/device never overwrites a newer answer
+    // sent elsewhere since (the server refuses it; a manual Enviar always goes).
+    // The base is kept per PAGE (state[qid].baseAt, seeded from localStorage at load):
+    // another tab on the same device sharing localStorage is a different page.
+    function markSent(qid, text, at) {
+      safeSet(sentKey(qid), text);
+      if (at) { safeSet(sentKey(qid) + ":at", at); if (state[qid]) state[qid].baseAt = at; }
+    }
+    function autoBase(qid) { return (state[qid] && state[qid].baseAt) || "1970-01-01T00:00:00Z"; }
 
     // ---------- photo answers (compress hard, then upload) ----------
     async function compressImage(file) {
@@ -853,7 +862,7 @@
       foot.appendChild(btn); foot.appendChild(lockctl); foot.appendChild(st);
 
       state[q.id] = {
-        dirty: textDirty, el: ta, st, photos: [],
+        dirty: textDirty, el: ta, st, photos: [], baseAt: safeGet(sentKey(q.id) + ":at"),
         num, card, badge, locked: false, lockctl,
         endsAt: q.endsAt ? new Date(q.endsAt).getTime() : ENDS_AT,
       };
@@ -961,10 +970,10 @@
         const { ok, status, data } = await api({
           action: "submit", quizId: QUIZ_ID,
           studentName: STUDENT, studentEmail: EMAIL, questionId: qid,
-          answer, imageIds,
+          answer, imageIds, ...(btn ? {} : { auto: true, baseAt: autoBase(qid) }),
         });
         if (ok && data.ok) {
-          markSent(qid, answer);
+          markSent(qid, answer, data.at);
           s.dirty = (ta.value !== answer); // typed more while it was sending
           if (s.pst) { s.pst.textContent = ""; s.pst.className = "save-state"; }
           st.textContent = failed
@@ -975,6 +984,8 @@
           if (LOCK) refreshLockState(); // the server now sees this answer (default/gate)
         } else if (status === 423) {
           on423(qid, data);
+        } else if (status === 409 && data && data.error === "stale") {
+          st.textContent = "⚠ " + data.message; st.className = "save-state err";
         } else if (status === 0) {
           // network/timeout — the draft is saved locally; the Enviar button stays
           // available so the student just taps it again once the signal is back.
@@ -1078,10 +1089,10 @@
         api({
           action: "submit", quizId: QUIZ_ID,
           studentName: STUDENT, studentEmail: EMAIL, questionId: qid, answer,
-          imageIds: lqIds,
+          imageIds: lqIds, auto: true, baseAt: autoBase(qid),
         }).then(({ ok, data }) => {
-          if (ok && data.ok) { markSent(qid, answer); s.st.textContent = "✓ Enviado (no fechamento)"; s.st.className = "save-state ok"; }
-          else { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; }
+          if (ok && data.ok) { markSent(qid, answer, data.at); s.st.textContent = "✓ Enviado (no fechamento)"; s.st.className = "save-state ok"; }
+          else { s.st.textContent = data && data.error === "stale" ? "⚠ " + data.message : NOT_SENT; s.st.className = "save-state err"; }
         }).catch(() => { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; });
         s.dirty = false;
       }
@@ -1117,10 +1128,10 @@
           await api({
             action: "submit", quizId: QUIZ_ID,
             studentName: STUDENT, studentEmail: EMAIL, questionId: qid, answer,
-            imageIds: ids,
+            imageIds: ids, auto: true, baseAt: autoBase(qid),
           }).then(({ ok, data }) => {
-            if (ok && data.ok) { markSent(qid, answer); s.st.textContent = "✓ Enviado (no fechamento)"; s.st.className = "save-state ok"; }
-            else { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; }
+            if (ok && data.ok) { markSent(qid, answer, data.at); s.st.textContent = "✓ Enviado (no fechamento)"; s.st.className = "save-state ok"; }
+            else { s.st.textContent = data && data.error === "stale" ? "⚠ " + data.message : NOT_SENT; s.st.className = "save-state err"; }
           }).catch(() => { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; });
         }
         state[qid].el.setAttribute("readonly", "true");
@@ -1149,9 +1160,9 @@
         api({
           action: "submit", quizId: QUIZ_ID,
           studentName: STUDENT, studentEmail: EMAIL, questionId: qid,
-          answer, imageIds: ids,
+          answer, imageIds: ids, auto: true, baseAt: autoBase(qid),
         }, { keepalive: true, timeoutMs: 8000 }).then(({ ok, data }) => {
-          if (ok && data.ok) markSent(qid, answer);
+          if (ok && data.ok) markSent(qid, answer, data.at);
         }).catch(() => {});
       }
     }

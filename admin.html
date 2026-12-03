@@ -108,15 +108,6 @@
     <div style="overflow-x:auto"><table class="qlist relat"><thead id="relatHead"></thead><tbody id="relatRows"></tbody></table></div>
   </div>
 
-  <!-- ===== analysis output ===== -->
-  <div class="card hidden" id="analysisCard">
-    <h2>Análise das respostas</h2>
-    <p class="sub" id="analysisMeta"></p>
-    <div class="preview" id="analysisOut"></div>
-    <p class="hint">Apenas respostas anônimas (sem nome/e-mail) são enviadas ao modelo; o navegador
-      recebe só este resumo.</p>
-  </div>
-
   <!-- ===== in-class commitment roster ("entrega em aula") ===== -->
   <div class="card hidden" id="entregaCard">
     <h2>Entrega em aula</h2>
@@ -129,29 +120,12 @@
       Nada é apagado — as reaberturas são registradas e podem ser refeitas.</p>
   </div>
 
-  <!-- ===== auto-correction (gabarito) ===== -->
-  <div class="card hidden" id="corrCard">
-    <h2>Correção automática (rascunho)</h2>
-    <p class="sub" id="corrMeta"></p>
-    <div id="corrBlocks"></div>
-    <label>Instruções adicionais para o modelo (opcional)</label>
-    <textarea id="corrInstr" placeholder="Ex.: seja mais conciso na Q3; use notação T/F; não corrija a Q5…"></textarea>
-    <div class="row">
-      <button class="status" id="corrRegen">Gerar novamente</button>
-      <button class="save" id="corrPdf">Baixar PDF (imprimir)</button>
-      <span id="corrMsg" class="mini"></span>
-    </div>
-    <p class="hint">Edite os campos diretamente para ajustes pequenos, ou refine via instruções e gere
-      de novo. O PDF (mesmo layout do gabarito) é gerado só ao imprimir. Baseado apenas nas respostas de texto.<br>
-      <b>Ao clicar em “Baixar PDF”:</b> em Destino escolha <b>“Salvar como PDF”</b>,
-      <b>desmarque “Cabeçalhos e rodapés”</b> e mantenha <b>“Gráficos de segundo plano”</b> ativado
-      (em “Mais definições”). Sem isso, o PDF sai com data/URL no topo e sem as cores dos quadros.</p>
-  </div>
-
   <!-- ===== editor ===== -->
   <div class="card hidden" id="editor">
     <h2 id="editTitle">Editar quiz</h2>
-    <label>ID do quiz (ex.: <code>ilc-semana3</code>) — pode ser alterado; as respostas já enviadas são migradas junto.</label>
+    <p id="openWarn" class="err hidden" style="font-weight:600">⚠ Esta atividade está ABERTA: as alterações
+      valem imediatamente para os alunos que estão respondendo (mudar a duração pode encerrar questões).</p>
+    <label>ID do quiz (ex.: <code>ilc-semana3</code>) — pode ser alterado com a atividade fechada; respostas, fotos e histórico são migrados junto.</label>
     <input id="qid" placeholder="ilc-semana3" autocomplete="off" />
     <label>Título</label>
     <input id="qtitle" placeholder="ILC — Semana 3" autocomplete="off" />
@@ -304,8 +278,9 @@
       }
       applyRoleUI();
     }
-    // teachers may change state; monitors are read-only.
-    function canWrite() { return ROLE === "teacher" || ROLE === "monitor"; } // any logged-in staff
+    // Activities are managed by teachers only (enforced by the server); monitors
+    // work in the correction page.
+    function canWrite() { return ROLE === "teacher"; }
     function applyRoleUI() { $("newBtn").style.display = canWrite() ? "" : "none"; }
 
     async function initAuth() {
@@ -313,7 +288,15 @@
       const t = await getValidToken();
       if (!t) { setAuthUI(null); return; }
       const { ok, status, data } = await api({ action: "whoami" });
-      if (ok && data.ok) { setAuthUI({ email: data.email, role: data.role }); loadList(); loadRelat(); }
+      if (ok && data.ok) {
+        setAuthUI({ email: data.email, role: data.role });
+        if (data.role === "teacher") { loadList(); loadRelat(); }
+        else {
+          $("msg").className = "";
+          $("msg").innerHTML = 'Monitores corrigem as provas na <a href="correcao.html">página de correção</a>. ' +
+            "A gestão das atividades é feita pelos docentes.";
+        }
+      }
       else if (status === 403) {
         clearSession(); setAuthUI(null);
         $("msg").className = "err";
@@ -364,9 +347,9 @@
       $("relatMsg").textContent = `${rowsHtml.length} aluno(s). Clique no nome ou numa nota para abrir o relatório em outra aba.` +
         (RELAT.runs.some((x) => !x.published) ? " * = não publicado." : "");
     }
-    // The reports card is the default view: any other panel (editor, analysis, entrega,
+    // The reports card is the default view: any other panel (editor, entrega,
     // correction draft) takes its place while open, so the page does not grow and scroll.
-    const PANELS = ["editor", "analysisCard", "entregaCard", "corrCard"];
+    const PANELS = ["editor", "entregaCard"];
     function syncRelat() {
       const busy = PANELS.some((id) => !$(id).classList.contains("hidden"));
       $("relatCard").classList.toggle("hidden", busy || !ROLE);
@@ -413,39 +396,15 @@
           actions.appendChild(mkBtn("Status", "status", () => doStatus(q.id)));
           if (q.inClassMinutes) actions.appendChild(mkBtn("Entrega em aula", "status", () => doEntrega(q.id)));
           if (cw) actions.appendChild(mkBtn("Editar", "edit", () => openEditor(q.id)));
-          actions.appendChild(mkBtn("Analisar", "status", () => doAnalyze(q.id)));
-          actions.appendChild(mkBtn("Correção", "save", () => doGenCorrection(q.id)));
           actions.appendChild(mkBtn("Baixar", "edit", () => doDownload(q.id)));
           if (cw) actions.appendChild(mkBtn("Arquivar", "close", () => doArchive(q.id, true)));
         } else {
-          actions.appendChild(mkBtn("Analisar", "status", () => doAnalyze(q.id)));
-          actions.appendChild(mkBtn("Correção", "save", () => doGenCorrection(q.id)));
           actions.appendChild(mkBtn("Baixar", "edit", () => doDownload(q.id)));
           if (cw) actions.appendChild(mkBtn("Editar", "edit", () => openEditor(q.id)));
           if (cw) actions.appendChild(mkBtn("Restaurar", "open", () => doArchive(q.id, false)));
         }
         tb.appendChild(tr);
       });
-    }
-
-    async function doAnalyze(id) {
-      $("analysisCard").classList.remove("hidden");
-      $("analysisMeta").textContent = "Analisando as respostas… isso pode levar alguns segundos.";
-      $("analysisOut").innerHTML = "";
-      $("analysisCard").scrollIntoView({ behavior: "smooth" });
-      const { ok, status, data } = await api({ action: "analyze", quizId: id });
-      if (ok && data.ok) {
-        $("analysisMeta").textContent = `${data.students} alunos · ${data.questions} questões`;
-        // plain Markdown only (no KaTeX) — robust to whatever $-signs the model emits
-        let html;
-        try { html = marked.parse(String(data.summary || ""), { breaks: true }); }
-        catch { html = escapeHtml(String(data.summary || "")); }
-        if (window.DOMPurify) html = DOMPurify.sanitize(html);
-        $("analysisOut").innerHTML = html;
-      } else {
-        $("analysisMeta").textContent = "";
-        $("analysisOut").innerHTML = `<span class="err">${escapeHtml(invalid(status, data))}</span>`;
-      }
     }
 
     async function doArchive(id, archived) {
@@ -557,112 +516,6 @@
         + (failed ? ` (${failed} falharam)` : "") + ".";
     }
 
-    // ---------- auto-correction (LLM draft -> editable -> print PDF) ----------
-    let CORR = null; // { quizId, title, questions:[{id,enunciado,solucao,nota_tipo,nota}] }
-
-    // The model is asked for Unicode math but sometimes emits LaTeX (\neg, \to…);
-    // normalize the generated fields so they render cleanly (enunciado is left
-    // alone — it's the stored prompt and goes through KaTeX).
-    const TEX2UNI = [
-      [/\\Leftrightarrow/g, "⇔"], [/\\Rightarrow/g, "⇒"], [/\\leftrightarrow/g, "↔"],
-      [/\\rightarrow/g, "→"], [/\\iff/g, "↔"], [/\\implies/g, "⇒"], [/\\to\b/g, "→"],
-      [/\\forall/g, "∀"], [/\\exists/g, "∃"], [/\\neg/g, "¬"], [/\\lnot/g, "¬"],
-      [/\\land/g, "∧"], [/\\wedge/g, "∧"], [/\\lor/g, "∨"], [/\\vee/g, "∨"], [/\\oplus/g, "⊕"],
-      [/\\equiv/g, "≡"], [/\\notin/g, "∉"], [/\\in\b/g, "∈"],
-      [/\\geq/g, "≥"], [/\\ge\b/g, "≥"], [/\\leq/g, "≤"], [/\\le\b/g, "≤"],
-      [/\\neq/g, "≠"], [/\\ne\b/g, "≠"], [/\\times/g, "×"], [/\\cdot/g, "·"],
-      [/\\emptyset/g, "∅"], [/\\varnothing/g, "∅"],
-      [/\\mathbb\{R\}/g, "ℝ"], [/\\mathbb\{Z\}/g, "ℤ"], [/\\mathbb\{N\}/g, "ℕ"], [/\\mathbb\{Q\}/g, "ℚ"],
-      [/\\top/g, "T"], [/\\bot/g, "F"], [/\\left/g, ""], [/\\right/g, ""],
-      [/\\[,;!]/g, " "], [/\\ /g, " "],
-    ];
-    const uni = (s) => {
-      let x = String(s || "").replace(/\$([^$]+)\$/g, "$1"); // drop $…$ delimiters, keep content
-      for (const [re, ch] of TEX2UNI) x = x.replace(re, ch);
-      return x;
-    };
-    const normCorr = (qs) => (qs || []).map((q) => ({ ...q, solucao: uni(q.solucao), nota: uni(q.nota) }));
-
-    async function doGenCorrection(id) {
-      $("corrCard").classList.remove("hidden");
-      $("corrMeta").textContent = "Gerando correção… pode levar alguns segundos.";
-      $("corrBlocks").innerHTML = ""; $("corrMsg").textContent = ""; $("corrMsg").className = "mini";
-      $("corrCard").scrollIntoView({ behavior: "smooth" });
-      const { ok, status, data } = await api({ action: "generateCorrection", quizId: id, instructions: $("corrInstr").value });
-      if (!ok || !data.ok) { $("corrMeta").textContent = ""; $("corrMsg").className = "err"; $("corrMsg").textContent = invalid(status, data); return; }
-      CORR = { quizId: id, title: data.title || id, questions: normCorr(data.questions) };
-      $("corrMeta").textContent = `${CORR.questions.length} questões · ${data.students || 0} alunos · edite abaixo se quiser`;
-      renderCorrEditor();
-    }
-
-    function renderCorrEditor() {
-      const box = $("corrBlocks"); box.innerHTML = "";
-      CORR.questions.forEach((q) => {
-        const b = document.createElement("div"); b.className = "qblock";
-        const head = document.createElement("div"); head.className = "qhead";
-        head.innerHTML = `<strong>${escapeHtml(q.id)}</strong>`;
-        const tsel = document.createElement("select");
-        tsel.innerHTML = `<option value="dica">Dica</option><option value="erro">Erro mais comum</option>`;
-        tsel.value = q.nota_tipo === "erro" ? "erro" : "dica"; tsel.style.width = "auto";
-        const tw = document.createElement("span"); tw.className = "mini";
-        tw.appendChild(document.createTextNode("tipo do bloco: ")); tw.appendChild(tsel);
-        head.appendChild(tw); b.appendChild(head);
-        const mk = (txt, val) => {
-          const l = document.createElement("label"); l.textContent = txt; l.style.marginTop = "8px";
-          const t = document.createElement("textarea"); t.value = val || ""; t.style.minHeight = "56px";
-          b.appendChild(l); b.appendChild(t); return t;
-        };
-        const enT = mk("Enunciado", q.enunciado);
-        const soT = mk("Solução", q.solucao);
-        const noT = mk("Comentário (dica/erro)", q.nota);
-        const prev = document.createElement("div"); prev.className = "preview"; prev.style.marginTop = "8px"; b.appendChild(prev);
-        const repaint = () => {
-          q.enunciado = enT.value; q.solucao = soT.value; q.nota = noT.value; q.nota_tipo = tsel.value;
-          const label = q.nota_tipo === "erro" ? "Erro mais comum" : "Dica";
-          const bar = q.nota_tipo === "erro" ? "#c07f2a" : "#3b6ea5";
-          prev.innerHTML =
-            `<div style="opacity:.9">${renderRich(q.enunciado || "")}</div>` +
-            `<div style="margin-top:6px"><strong>Solução.</strong> ${renderRich(q.solucao || "")}</div>` +
-            `<div style="margin-top:6px;border-left:3px solid ${bar};padding-left:8px"><strong>${label}.</strong> ${renderRich(q.nota || "")}</div>`;
-        };
-        [enT, soT, noT].forEach((t) => t.addEventListener("input", repaint));
-        tsel.addEventListener("change", repaint);
-        box.appendChild(b); repaint();
-      });
-    }
-
-    async function regenCorrection() {
-      if (!CORR) return;
-      $("corrMsg").className = "mini"; $("corrMsg").textContent = "Gerando…";
-      const { ok, status, data } = await api({ action: "generateCorrection", quizId: CORR.quizId, instructions: $("corrInstr").value, previous: CORR.questions });
-      if (!ok || !data.ok) { $("corrMsg").className = "err"; $("corrMsg").textContent = invalid(status, data); return; }
-      CORR.questions = normCorr(data.questions); CORR.title = data.title || CORR.title;
-      $("corrMsg").textContent = ""; renderCorrEditor();
-    }
-
-    const CORR_CSS = `@page{size:A4;margin:16mm}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{font-family:Georgia,"Times New Roman",serif;color:#1a1a1a;font-size:11.5pt;line-height:1.4;max-width:780px;margin:0 auto;padding:24px}header{border-bottom:2px solid #1a1a1a;padding-bottom:8px;margin-bottom:14px}h1{font-size:17pt;margin:0 0 2px}.legend{font-size:9.5pt;color:#555;font-style:italic}.q{margin:0 0 16px}h2{font-size:12.5pt;margin:0 0 5px;border-bottom:1px solid #ccc;padding-bottom:2px}.enun{background:#f5f4f1;border-left:4px solid #b9b4a7;padding:7px 12px;margin:3px 0 8px;font-size:10.6pt}.enun p{margin:0 0 6px}.sol{font-size:9pt;letter-spacing:.05em;text-transform:uppercase;color:#8a8a8a;margin:2px 0 3px}.ans{margin:0 0 6px}.ans p{margin:0 0 6px}code{font-family:"DejaVu Sans Mono","Courier New",monospace;font-size:10.3pt}.warn{background:#fbf3e6;border-left:4px solid #c07f2a;padding:7px 11px;margin-top:6px;font-size:10.5pt}.warn b{color:#8a5313}.tip{background:#eef3f7;border-left:4px solid #3b6ea5;padding:7px 11px;margin-top:6px;font-size:10.5pt}.tip b{color:#2c5580}@media print{body{padding:0}}`;
-
-    function corrPrint() {
-      if (!CORR || !CORR.questions.length) { $("corrMsg").className = "err"; $("corrMsg").textContent = "Nada para imprimir."; return; }
-      const katexCss = new URL("lib/katex/katex.min.css", location.href).href;
-      let body = `<header><h1>Correção — ${escapeHtml(CORR.title)}</h1><div class="legend">DCC 638 — Introdução à Lógica Computacional</div></header>`;
-      CORR.questions.forEach((q) => {
-        const isErr = q.nota_tipo === "erro";
-        body += `<div class="q"><h2>${escapeHtml(String(q.id).toUpperCase())}</h2>` +
-          `<div class="enun">${renderRich(q.enunciado || "")}</div>` +
-          `<div class="sol">Solução</div><div class="ans">${renderRich(q.solucao || "")}</div>` +
-          `<div class="${isErr ? "warn" : "tip"}"><b>${isErr ? "Erro mais comum:" : "Dica:"}</b> ${renderRich(q.nota || "")}</div></div>`;
-      });
-      const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Correção — ${escapeHtml(CORR.title)}</title><link rel="stylesheet" href="${katexCss}"><style>${CORR_CSS}</style></head><body>${body}</body></html>`;
-      const w = window.open("", "_blank");
-      if (!w) { $("corrMsg").className = "err"; $("corrMsg").textContent = "Permita pop-ups para gerar o PDF."; return; }
-      w.document.open(); w.document.write(html); w.document.close();
-      setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 500);
-    }
-
-    $("corrRegen").addEventListener("click", regenCorrection);
-    $("corrPdf").addEventListener("click", corrPrint);
-
     function mkBtn(label, cls, fn) {
       const b = document.createElement("button");
       b.textContent = label; b.className = cls; b.style.marginRight = "6px"; b.style.marginBottom = "4px";
@@ -743,6 +596,7 @@
 
     // ---------- editor ----------
     let editingOriginalId = null; // id the editor was opened with (null = new quiz)
+    let editingIsOpen = false;    // the quiz being edited is open right now
     let editorBaseline = "";      // editor state at last open/save — to detect unsaved edits
     const editorState = () => JSON.stringify({
       id: $("qid").value, title: $("qtitle").value, desc: $("qdesc").value,
@@ -780,6 +634,8 @@
         const q = data.quiz;
         $("editTitle").textContent = "Editar: " + q.id;
         editingOriginalId = q.id;
+        editingIsOpen = q.isOpen === true;
+        $("openWarn").classList.toggle("hidden", !editingIsOpen);
         $("qid").value = q.id; $("qid").disabled = false;
         $("qtitle").value = q.title || "";
         $("qdesc").value = q.description || "";
@@ -791,6 +647,7 @@
       } else {
         $("editTitle").textContent = "Novo quiz";
         editingOriginalId = null;
+        editingIsOpen = false; $("openWarn").classList.add("hidden");
         $("qid").value = ""; $("qid").disabled = false;
         $("qtitle").value = ""; $("qdesc").value = DEFAULT_DESC; $("qdur").value = DEFAULT_DUR;
         $("qicm").value = DEFAULT_ICM; $("qproof").checked = false;
@@ -838,10 +695,16 @@
 
     async function saveQuiz() {
       const newId = $("qid").value.trim();
+      if (editingIsOpen && !confirm("Esta atividade está ABERTA. Salvar as alterações agora? Elas valem imediatamente para os alunos.")) return;
       $("editMsg").textContent = "Salvando…"; $("editMsg").className = "";
 
-      // If editing an existing quiz and the id changed, rename first (migrates answers).
+      // If editing an existing quiz and the id changed, rename first (moves answers,
+      // photos, choices and history together; refused while the activity is open).
       if (editingOriginalId && newId !== editingOriginalId) {
+        if (!confirm(`Mudar o ID de “${editingOriginalId}” para “${newId}”?\n\n` +
+                     "Respostas, fotos e histórico passam para o novo ID.")) {
+          $("editMsg").textContent = ""; return;
+        }
         const rn = await api({ action: "renameQuiz", oldId: editingOriginalId, newId });
         if (!rn.ok || !rn.data.ok) {
           $("editMsg").textContent = invalid(rn.status, rn.data); $("editMsg").className = "err"; return;

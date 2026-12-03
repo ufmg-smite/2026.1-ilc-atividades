@@ -59,6 +59,16 @@ async function rows(path: string): Promise<any[]> {
   if (!r.ok) throw new Error(`db ${r.status}: ${path.split("?")[0]}`);
   return await r.json();
 }
+// PostgREST returns at most 1000 rows per request (a bigger `limit` is ignored):
+// page through, or the class statistics would be computed on part of the class.
+async function rowsAll(path: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let off = 0; ; off += 1000) {
+    const r = await rows(`${path}&limit=1000&offset=${off}`);
+    out.push(...r);
+    if (r.length < 1000) return out;
+  }
+}
 const inList = (xs: (string | number)[]) => `(${xs.map((x) => `"${String(x).replace(/"/g, "")}"`).join(",")})`;
 
 // ---------- rate limiting (shared rate_limit table, failures only) ----------
@@ -154,11 +164,11 @@ function toGrade(points: number, base: number, rounding?: string): number {
   return Math.min(100, rounding === "ceil" ? Math.ceil(x - 1e-9) : Math.round(x));
 }
 async function classStats(runId: string, base: number, rounding?: string) {
-  const items = await rows(`correction_items?run_id=eq.${encodeURIComponent(runId)}&select=id,question_id,student_key&limit=5000`);
+  const items = await rowsAll(`correction_items?run_id=eq.${encodeURIComponent(runId)}&select=id,question_id,student_key&order=id`);
   const evs: any[] = [];
   for (let i = 0; i < items.length; i += 150) {   // keep the URL short
-    evs.push(...await rows(`correction_events?item_id=in.${inList(items.slice(i, i + 150).map((x) => x.id))}` +
-      `&kind=in.(accept,override,reopen)&select=item_id,kind,score,criteria&order=created_at.asc&limit=5000`));
+    evs.push(...await rowsAll(`correction_events?item_id=in.${inList(items.slice(i, i + 150).map((x) => x.id))}` +
+      `&kind=in.(accept,override,reopen)&select=item_id,kind,score,criteria&order=created_at.asc,id.asc`));
   }
   const dec: Record<string, number> = {}, decCrit: Record<string, any> = {};
   for (const e of evs) {

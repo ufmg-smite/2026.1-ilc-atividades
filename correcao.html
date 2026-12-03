@@ -266,8 +266,7 @@
 <div class="overlay hidden" id="rubricOv">
   <div class="modal">
     <h2>Barema — <span id="rubQ"></span></h2>
-    <p class="hint">Mudar os PONTOS re-precifica na hora todas as respostas ainda pendentes, sem
-      chamar o modelo. Respostas já corrigidas por uma pessoa mantêm a nota dada — a decisão humana
+    <p class="hint">Mudar os PONTOS re-precifica na hora todas as respostas ainda pendentes. Respostas já corrigidas por uma pessoa mantêm a nota dada — a decisão humana
       é definitiva. Um critério novo vale só daqui para a frente.</p>
 
     <div class="sect" style="margin-top:14px">
@@ -279,7 +278,7 @@
       <textarea id="rubRef" rows="3"></textarea>
     </div>
     <div class="sect">
-      <label>Orientações para o modelo (opcional)</label>
+      <label>Orientações de correção (opcional)</label>
       <textarea id="rubGuide" rows="2"></textarea>
     </div>
 
@@ -290,7 +289,6 @@
     </table>
     <div class="row" style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
       <button class="ghost" onclick="addCrit()">+ critério</button>
-      <button class="ghost" onclick="proposeRubric()">Propor barema com IA</button>
       <span class="hint">Total: <b id="rubTotal">0</b> pontos</span>
       <span class="spacer" style="flex:1"></span>
       <button class="grey" onclick="closeRubric()">Cancelar</button>
@@ -335,8 +333,7 @@
       <kbd>Enter</kbd><span>confirma a nota e avança</span>
       <kbd>1</kbd>…<kbd>9</kbd><span>liga/desliga um critério (recalcula a nota)</span>
       <kbd>e</kbd><span>editar a justificativa</span>
-      <kbd>t</kbd><span>mostrar/ocultar o painel para editar a transcrição</span>
-      <kbd>g</kbd><span>re-avaliar esta resposta com o modelo</span>
+      <kbd>t</kbd><span>mostrar/ocultar o painel para editar a transcrição (Enter salva)</span>
       <kbd>b</kbd><span>abrir o barema</span>
       <kbd>r</kbd><span>girar a imagem 90°</span>
       <kbd>+</kbd><kbd>−</kbd><span>ampliar / reduzir (ou a roda do mouse)</span>
@@ -680,20 +677,18 @@
     say("nota removida — resposta reaberta (histórico mantido)", "ok");
   };
 
-  async function regrade() {
+  // Save an edited transcription (no AI: answers are never sent to an external model).
+  async function saveTranscription() {
     const it = cur();
     if (!it) return;
-    if (!CRIT.length) { say("Defina o barema primeiro (tecla b).", "err"); return; }
-    say("re-avaliando com o modelo…");
-    const r = await api({ action: "regrade", itemId: it.id, transcription: $("transc").value });
-    if (!r.ok) { say(r.data.detail || r.data.message || r.data.error || "Falha.", "err"); return; }
+    const text = $("transc").value;
+    if (text === (it.transcription || "")) return;
+    say("salvando a transcrição…");
+    const r = await api({ action: "saveTranscription", itemId: it.id, transcription: text });
+    if (!r.ok) { say(r.data.message || r.data.error || "Falha.", "err"); return; }
     it.transcription = r.data.transcription;
     it.transcriptionEdited = true;
-    it.proposal = r.data.proposal;
-    it.max = r.data.max;
-    it.decision = null;              // a fresh proposal reopens the answer
-    loadItemState();
-    say("nova proposta do modelo", "ok");
+    say("transcrição salva", "ok");
   }
 
   // ---------- loading ----------
@@ -883,15 +878,6 @@
   function updateRubTotal() {
     $("rubTotal").textContent = fmtScore(readRubric().reduce((a, c) => a + c.points, 0));
   }
-
-  window.proposeRubric = async function () {
-    $("rubMsg").textContent = "pedindo uma proposta ao modelo…";
-    const r = await api({ action: "proposeRubric", runId: RUN, questionId: QID, totalPoints: 6 });
-    if (!r.ok) { $("rubMsg").innerHTML = `<span class="err">${escapeHtml(r.data.detail || r.data.error || "Falha.")}</span>`; return; }
-    const tb = $("rubTable").querySelector("tbody"); tb.innerHTML = "";
-    for (const c of r.data.criteria) addCrit(c);
-    $("rubMsg").innerHTML = `<span class="ok">Proposta gerada — revise antes de salvar.</span>`;
-  };
 
   window.saveRubric = async function () {
     const criteria = readRubric();
@@ -1108,11 +1094,17 @@
         e.preventDefault();
         const isTransc = e.target.id === "transc";
         e.target.blur();
-        if (isTransc) await regrade(); else { dirty = true; await commit(); }
+        if (isTransc) await saveTranscription(); else { dirty = true; await commit(); }
       }
       if (e.target.id === "justif") dirty = true;
       return;                                    // everything else types normally
     }
+
+    // Enter/Space on a focused button, link or menu activates IT (keyboard users),
+    // never commits the grade behind it.
+    const tg = e.target;
+    if ((e.key === "Enter" || e.key === " ") && tg &&
+        ["BUTTON", "SELECT", "A", "SUMMARY"].includes(tg.tagName)) return;
 
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     switch (k) {
@@ -1125,7 +1117,6 @@
       case "t":          e.preventDefault();
                          if ($("sectTransc").classList.toggle("hidden")) break;
                          $("transc").focus(); break;
-      case "g":          e.preventDefault(); await regrade(); break;
       case "b":          e.preventDefault(); openRubric(); break;
       case "r":          e.preventDefault(); rotate(); break;
       case "+": case "=": e.preventDefault(); zoom(0.2); break;
