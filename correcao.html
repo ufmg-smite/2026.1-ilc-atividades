@@ -104,7 +104,7 @@
 
     table.crit { width:100%; border-collapse:collapse; }
     table.crit td { border-top:1px solid #f1f3f4; padding:5px 4px; vertical-align:top; font-size:13px; }
-    table.crit td.k { width:24px; color:#9aa0a6; font-size:11px; text-align:center; padding-top:8px; }
+    table.crit td.k { width:24px; color:#6b7280; font-size:11px; text-align:center; padding-top:8px; }
     table.crit td.p { width:44px; text-align:right; color:#5f6368; font-variant-numeric: tabular-nums; }
     table.crit tr.met td.p { color:#188038; font-weight:600; }
     table.crit .lb { cursor:pointer; }
@@ -380,16 +380,20 @@
       return "@@MATH" + (math.push(h) - 1) + "@@";
     });
     let html; try { html = marked.parse(pt, { breaks: true }); } catch { html = escapeHtml(pt); }
-    if (window.DOMPurify) html = DOMPurify.sanitize(html);
-    return html.replace(/@@MATH(\d+)@@/g, (_, i) => math[+i]);
+    html = html.replace(/@@MATH(\d+)@@/g, (_, i) => math[+i]);   // math first, then sanitize (XSS)
+    return window.DOMPurify
+      ? DOMPurify.sanitize(html, { ADD_TAGS: ["semantics", "annotation"], ADD_ATTR: ["encoding"] }) : html;
   }
 
   // ---------- auth (identical flow to admin.html) ----------
   const SESS_LS = "ilc-supa-session";
   let ROLE = null, EMAIL = null;
-  const loadSession = () => { try { return JSON.parse(localStorage.getItem(SESS_LS) || "null"); } catch { return null; } };
-  const saveSession = (s) => localStorage.setItem(SESS_LS, JSON.stringify(s));
-  const clearSession = () => localStorage.removeItem(SESS_LS);
+  // Staff session in sessionStorage (this tab only): other sites on the shared *.github.io origin
+  // could read localStorage at any time. Old copies left in localStorage are removed.
+  try { localStorage.removeItem(SESS_LS); } catch {}
+  const loadSession = () => { try { return JSON.parse(sessionStorage.getItem(SESS_LS) || "null"); } catch { return null; } };
+  const saveSession = (s) => sessionStorage.setItem(SESS_LS, JSON.stringify(s));
+  const clearSession = () => sessionStorage.removeItem(SESS_LS);
 
   function captureHash() {
     if (!location.hash || location.hash.indexOf("access_token") < 0) return;

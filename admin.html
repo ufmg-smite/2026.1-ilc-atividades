@@ -196,8 +196,9 @@
         return "@@MATH" + (math.push(h) - 1) + "@@";
       });
       let html; try { html = marked.parse(pt, { breaks: true }); } catch { html = escapeHtml(pt); }
-      if (window.DOMPurify) html = DOMPurify.sanitize(html);
-      return html.replace(/@@MATH(\d+)@@/g, (_, i) => math[+i]);
+      html = html.replace(/@@MATH(\d+)@@/g, (_, i) => math[+i]);   // math first, then sanitize (XSS)
+      return window.DOMPurify
+        ? DOMPurify.sanitize(html, { ADD_TAGS: ["semantics", "annotation"], ADD_ATTR: ["encoding"] }) : html;
     }
 
     async function api(payload) {
@@ -237,9 +238,12 @@
         ` · se aberto agora, fecha ${day} às ${time}`;
     };
     const DEFAULT_ICM = 30; // in-class window: on by default for new quizzes
-    const loadSession = () => { try { return JSON.parse(localStorage.getItem(SESS_LS) || "null"); } catch { return null; } };
-    const saveSession = (s) => localStorage.setItem(SESS_LS, JSON.stringify(s));
-    const clearSession = () => localStorage.removeItem(SESS_LS);
+    // Staff session in sessionStorage (this tab only): other sites on the shared *.github.io origin
+    // could read localStorage at any time. Old copies left in localStorage are removed.
+    try { localStorage.removeItem(SESS_LS); } catch {}
+    const loadSession = () => { try { return JSON.parse(sessionStorage.getItem(SESS_LS) || "null"); } catch { return null; } };
+    const saveSession = (s) => sessionStorage.setItem(SESS_LS, JSON.stringify(s));
+    const clearSession = () => sessionStorage.removeItem(SESS_LS);
 
     // After Google redirects back, tokens arrive in the URL hash — stash and strip them.
     function captureHash() {
@@ -349,7 +353,7 @@
       const runs = RELAT.runs.filter((x) => !doc || x.runId === doc);
       $("relatHead").innerHTML = "<tr><th>Aluno</th><th>Matrícula</th>" +
         runs.map((x) => `<th>${escapeHtml(x.title)}${x.published ? "" : " *"}</th>`).join("") + "</tr>";
-      const link = (mat, run, txt) => `<a href="./?ver=${encodeURIComponent(mat)}${run ? "&doc=" + encodeURIComponent(run) : ""}" target="_blank" rel="noopener">${txt}</a>`;
+      const link = (mat, run, txt) => `<a href="./?ver=${encodeURIComponent(mat)}${run ? "&doc=" + encodeURIComponent(run) : ""}" target="_blank" rel="opener">${txt}</a>`;   // opener: the new tab inherits the sessionStorage login
       const rowsHtml = RELAT.students
         .filter((s) => !qy || norm(s.nome).includes(qy) || s.matricula.includes(qy))
         .filter((s) => !doc || doc in s.grades)

@@ -48,7 +48,7 @@
     .preview { border:1px dashed var(--line); border-radius:6px; padding:8px 10px;
                min-height: 24px; margin-top:8px; font-size:15px; background:#fafafa;
                color:#111; overflow-x:auto; }
-    .preview .plabel { font-size:11px; color:#9aa0a6; display:block; margin-bottom:2px;
+    .preview .plabel { font-size:11px; color:#6b7280; display:block; margin-bottom:2px;
                        text-transform:uppercase; letter-spacing:.04em; }
     .preview table, .prompt table { border-collapse: collapse; margin: 6px 0; font-size: 14px; }
     .preview th, .preview td, .prompt th, .prompt td {
@@ -106,10 +106,10 @@
     .ndstep button { background:#e4f0fb; border:1px solid var(--line); border-radius:6px; padding:5px 10px; font-size:14px; cursor:pointer; }
     .ndstep button:hover { background:#d2e6fb; }
     .pvhead { display:flex; justify-content:space-between; align-items:center; margin:6px 0 2px; }
-    .plabel2 { font-size:11px; color:#9aa0a6; }
+    .plabel2 { font-size:11px; color:#6b7280; }
     .pvtoggle { background:#f5f2fb; border:1px solid var(--line); border-radius:6px; padding:2px 9px; font-size:12px; cursor:pointer; }
     .pvtoggle:hover { background:#ece4fb; }
-    .ndempty { color:#9aa0a6; font-size:13px; }
+    .ndempty { color:#6b7280; font-size:13px; }
     .helphint { font-size:12px; color:#5f6368; margin:1px 0 5px; min-height:14px; line-height:1.35; }
     /* natural-deduction proof tree (nested tables; formulas via KaTeX) */
     .nd-wrap { overflow-x:auto; padding:6px 2px; }
@@ -132,10 +132,10 @@
     .ndb-setup { padding:12px 14px; overflow:auto; }
     .ndb-setup label { display:block; font-size:13px; color:#5f6368; margin:8px 0 3px; }
     .ndb-setup input { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; font-size:15px; }
-    .ndb-setup .hint { font-size:12px; color:#9aa0a6; margin:8px 0; }
+    .ndb-setup .hint { font-size:12px; color:#6b7280; margin:8px 0; }
     .ndb-work { flex:1; display:flex; flex-direction:column; gap:8px; padding:12px 14px; overflow:auto; }
     .ndb-header { font-size:14px; padding:4px 0 6px; border-bottom:1px solid var(--line); }
-    .ndb-hsep { color:#9aa0a6; font-size:12px; margin:0 4px; }
+    .ndb-hsep { color:#6b7280; font-size:12px; margin:0 4px; }
     .ndb-status { font-size:13px; color:#b06000; font-weight:600; }
     .ndb-status.done { color:var(--ok); }
     .ndb-tree { overflow:auto; padding:12px 4px; border:1px dashed var(--line); border-radius:6px; min-height:70px; }
@@ -340,6 +340,7 @@
     // In-class-commitment ("entrega em aula") state; null = feature off for this quiz.
     let LOCK = null;  // { inClassMinutes, phase1EndsAt, lockQ, lockChosen, gateMet, lockAt, phase, accessOverride, questionOverride, applied }
     let phase2Entered = false;
+    let LOCK_POLL = null;   // setInterval handle of the lock-state polling
     // Set just before a reload the page does on its own (teacher reopen), so the
     // reloaded page re-enters the quiz without the student clicking "Começar".
     const AUTOSTART_KEY = "ilc:autostart";
@@ -395,6 +396,8 @@
 
     // Markdown + inline math ($...$). Math is pulled out first so LaTeX
     // backslashes/underscores aren't mangled by the Markdown parser.
+    // DOMPurify keeps KaTeX's HTML + MathML; these two MathML tags carry the TeX source.
+    const PURIFY_MATH = { ADD_TAGS: ["semantics", "annotation"], ADD_ATTR: ["encoding"] };
     function renderRich(md) {
       const math = [];
       const protectedText = String(md || "").replace(/\$([^$]+)\$/g, (m, tex) => {
@@ -406,10 +409,10 @@
       let html;
       try { html = marked.parse(protectedText, { breaks: true }); }
       catch { html = escapeHtml(protectedText); }
-      // Sanitize the Markdown-derived HTML so a stored prompt can't run scripts.
-      // (Math is reinserted AFTER this, from KaTeX's own trusted output.)
-      if (window.DOMPurify) html = DOMPurify.sanitize(html);
-      return html.replace(/@@MATH(\d+)@@/g, (_, i) => math[+i]);
+      // Math goes back in FIRST, then everything is sanitized: reinserting KaTeX after
+      // DOMPurify let a "$…$" inside an HTML attribute break out of it (XSS).
+      html = html.replace(/@@MATH(\d+)@@/g, (_, i) => math[+i]);
+      return window.DOMPurify ? DOMPurify.sanitize(html, PURIFY_MATH) : html;
     }
 
     // ---------- networking ----------
@@ -508,7 +511,9 @@
         ctx.putImageData(im, 0, 0);
       } catch {}
       let blob = await new Promise((r) => canvas.toBlob(r, "image/webp", 0.6));
-      if (!blob) blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.6));
+      // Browsers without WebP encoding (older iPhone Safari) silently return a PNG
+      // instead (~1.1 MB, near the server limit): check the type and use JPEG then.
+      if (!blob || blob.type !== "image/webp") blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.6));
       canvas.width = canvas.height = 0; // release the canvas backing store
       return blob;
     }
@@ -691,7 +696,7 @@
         $("lockCard").classList.remove("hidden");
         applyLockUIAll();                   // show markers immediately (local guess)
         refreshLockState();                 // authoritative per-student status
-        setInterval(refreshLockState, 20000); // pick up default changes / teacher reopen
+        LOCK_POLL = setInterval(refreshLockState, 20000); // pick up default changes / teacher reopen (stopped by lockQuiz)
       }
 
       startTimer();
@@ -732,6 +737,7 @@
       const lab = document.createElement("label");
       lab.className = "fld"; lab.textContent = "Sua resposta";
       ta.placeholder = "Digite sua resposta aqui…";
+      ta.maxLength = 10000;   // same limit as the server
       const saved = safeGet(lsKey(q.id));
       if (saved != null) ta.value = saved;
       ["paste", "cut", "copy", "drop"].forEach((ev) =>
@@ -1075,7 +1081,8 @@
           imageIds: lqIds,
         }).then(({ ok, data }) => {
           if (ok && data.ok) { markSent(qid, answer); s.st.textContent = "✓ Enviado (no fechamento)"; s.st.className = "save-state ok"; }
-        }).catch(() => {});
+          else { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; }
+        }).catch(() => { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; });
         s.dirty = false;
       }
       s.el.setAttribute("readonly", "true");
@@ -1091,9 +1098,13 @@
       else lockQuestion(qid, "⏱ Tempo desta questão encerrado");
     }
 
+    // An answer the closing flush could not deliver: the student must know, to tell us.
+    const NOT_SENT = "⚠ NÃO enviada — a resposta ficou só neste aparelho. Avise o professor.";
+
     async function lockQuiz(text) {
       if (LOCKED) return;
       LOCKED = true;
+      if (LOCK_POLL) { clearInterval(LOCK_POLL); LOCK_POLL = null; }   // nothing left to poll for
       const banner = $("banner");
       banner.classList.remove("hidden");
       banner.style.background = "#fce8e6"; banner.style.color = "#c5221f";
@@ -1109,7 +1120,8 @@
             imageIds: ids,
           }).then(({ ok, data }) => {
             if (ok && data.ok) { markSent(qid, answer); s.st.textContent = "✓ Enviado (no fechamento)"; s.st.className = "save-state ok"; }
-          }).catch(() => {});
+            else { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; }
+          }).catch(() => { s.st.textContent = NOT_SENT; s.st.className = "save-state err"; });
         }
         state[qid].el.setAttribute("readonly", "true");
       }
@@ -1298,7 +1310,10 @@
       const atBoundary = Date.now() + CLOCK_OFFSET < LOCK.phase1EndsAt + 20000;
       if (atBoundary) {
         LOCK.flushing = true;
-        for (const qid of QORDER) {
+        // the chosen "questão da aula" first: it alone must arrive within the grace
+        // (other questions' photo uploads can take a while)
+        const order = LOCK.lockQ ? [LOCK.lockQ, ...QORDER.filter((q) => q !== LOCK.lockQ)] : QORDER;
+        for (const qid of order) {
           const s = state[qid];
           if (s && s.dirty && !s.locked) { try { await submitOne(qid, s.st, null); } catch {} }
         }
@@ -1890,8 +1905,8 @@
         return "@@M" + (math.push(h) - 1) + "@@";
       });
       let html; try { html = marked.parse(pt, { breaks: true }); } catch { html = pt.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
-      html = window.DOMPurify ? DOMPurify.sanitize(html) : "";
-      return html.replace(/@@M(\d+)@@/g, (_, k) => math[+k]);
+      html = html.replace(/@@M(\d+)@@/g, (_, k) => math[+k]);   // math first, then sanitize (XSS)
+      return window.DOMPurify ? DOMPurify.sanitize(html, { ADD_TAGS: ["semantics", "annotation"], ADD_ATTR: ["encoding"] }) : "";
     }
     const store = { get() { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch { return null; } },
                     set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch {} },
@@ -1941,9 +1956,10 @@
     // Uses the staff Google session the admin/correction pages keep in this browser
     // (same origin); the function checks it against the staff allowlist. No access code.
     const SUPA = "https://rftveyvbitiysymutdir.supabase.co";
+    try { localStorage.removeItem("ilc-supa-session"); } catch {}   // staff session now lives in sessionStorage
     const ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJmdHZleXZiaXRpeXN5bXV0ZGlyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODYzNzczNjMsImV4cCI6MjEwMTk1MzM2M30.N1Pg5DV5S1vxx_fo6gKsYtGHoEN2xqRXEoBX58Avako";
     async function staffToken() {
-      let s; try { s = JSON.parse(localStorage.getItem("ilc-supa-session") || "null"); } catch { s = null; }
+      let s; try { s = JSON.parse(sessionStorage.getItem("ilc-supa-session") || "null"); } catch { s = null; }
       if (!s || !s.access_token) return null;
       if (Date.now() < s.expires_at - 60000) return s.access_token;
       if (!s.refresh_token) return null;
@@ -1952,7 +1968,7 @@
           headers: { apikey: ANON, "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: s.refresh_token }) });
         if (!r.ok) return null;
         const d = await r.json();
-        localStorage.setItem("ilc-supa-session", JSON.stringify({ access_token: d.access_token,
+        sessionStorage.setItem("ilc-supa-session", JSON.stringify({ access_token: d.access_token,
           refresh_token: d.refresh_token, expires_at: Date.now() + (d.expires_in || 3600) * 1000 }));
         return d.access_token;
       } catch { return null; }
