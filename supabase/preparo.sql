@@ -1,5 +1,5 @@
 -- ============================================================
---  Preparation page (preparo.html) — phase 0: class roster + course calendar.
+--  Preparation page (preparo.html) — phase 0: class roster.
 --  Run once in Supabase -> SQL Editor -> New query -> Run,
 --  BEFORE deploying the `preparo` Edge Function. Safe to re-run.
 --
@@ -27,17 +27,6 @@ create index if not exists roster_turma_idx on roster (semester, turma);
 alter table roster enable row level security;
 grant select, insert, update, delete on roster to service_role;
 
--- The course calendar: first/last day, weekdays of each turma, and exceptions
--- (holidays / extra classes). Class days are computed from it by the page.
-create table if not exists course_calendar (
-  semester    text primary key,
-  start_date  date,
-  end_date    date,
-  schedule    jsonb not null default '{}'::jsonb,   -- {"TA1": [1, 3], "TN": [2, 4]}  (0 = domingo)
-  exceptions  jsonb not null default '[]'::jsonb,   -- [{"date": "2026-10-12", "turma": null | "TA1",
-                                                    --   "kind": "sem_aula" | "extra", "note": "feriado"}]
-  updated_at  timestamptz not null default now(),
-  updated_by  text
-);
-alter table course_calendar enable row level security;
-grant select, insert, update, delete on course_calendar to service_role;
+-- (A `course_calendar` table was created by the first version of this file and then
+--  dropped from the design: class dates come from the scanned attendance lists. If it
+--  exists it is empty and unused; it can be deleted from the dashboard.)

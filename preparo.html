@@ -46,22 +46,6 @@
     .diff { background:#fafafa; border:1px solid #e0e0e0; border-radius:8px; padding:12px; margin-top:12px; }
     .diff details { margin-top:6px; font-size:14px; } .diff summary { cursor:pointer; }
     .diff ul { margin:4px 0 0; padding-left:20px; font-size:13px; }
-    /* calendar */
-    .wk { display:inline-flex; gap:4px; } .wk label { display:inline-flex; align-items:center; gap:3px; color:#202124; }
-    .wk input { margin:0; }
-    .months { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:14px; margin-top:10px; }
-    .month h4 { margin:0 0 4px; font-size:13px; font-weight:600; } .month h4::first-letter { text-transform:uppercase; }
-    .grid { display:grid; grid-template-columns:repeat(7, 1fr); gap:2px; font-size:11px; }
-    .grid .hd { color:#80868b; text-align:center; }
-    .day { border-radius:4px; min-height:34px; padding:2px 3px; background:#f8f9fa; color:#9aa0a6; position:relative; }
-    .day.out { background:none; }
-    .day.cls { background:#e8f0fe; color:#174ea6; }
-    .day.off { background:#fce8e6; color:#a50e0e; }
-    .day.ext { background:#e6f4ea; color:#137333; }
-    .day .n { font-weight:600; } .day .tt { font-size:9px; line-height:1.15; display:block; }
-    .day .act { position:absolute; top:1px; right:3px; color:#b06000; font-size:11px; }
-    .legend { display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:#5f6368; margin-top:8px; }
-    .legend span::before { content:""; display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:4px; vertical-align:-1px; background:var(--c); }
   </style>
 </head>
 <body>
@@ -89,7 +73,6 @@
       </div>
       <div class="tabs" id="tabs">
         <button class="tab" data-tab="turma">Turma</button>
-        <button class="tab" data-tab="calendario">Calendário</button>
         <button class="tab soon" disabled title="em breve">Provas</button>
         <button class="tab soon" disabled title="em breve">Presença</button>
         <button class="tab soon" disabled title="em breve">Gabaritos e relatórios</button>
@@ -143,48 +126,6 @@
           <input type="file" id="emailIn" accept=".csv,.txt,text/csv" class="hidden"></label>
       </div>
       <div id="emailMsg" class="msg"></div>
-    </div>
-  </div>
-
-  <!-- ===================== Calendário ===================== -->
-  <div id="pane-calendario" class="hidden">
-    <div class="card">
-      <h2>Calendário da disciplina</h2>
-      <p class="sub">Define os dias de aula de cada turma. É a base da detecção automática das datas nas listas de
-        presença (só os dias de aula são candidatos). O dia de cada atividade (o dia em que a maioria dos alunos
-        enviou a primeira resposta) aparece marcado com ★.</p>
-      <div class="row">
-        <label>Início <input type="date" id="calStart"></label>
-        <label>Fim <input type="date" id="calEnd"></label>
-      </div>
-      <h3>Dias da semana de cada turma</h3>
-      <table class="t" id="schedTable" style="width:auto"></table>
-      <div class="row"><input id="newTurma" placeholder="outra turma (ex.: TB1)" style="width:170px">
-        <button class="ghost" id="addTurma">+ turma</button></div>
-
-      <h3>Exceções</h3>
-      <p class="sub">Feriados, recessos, aulas canceladas (<b>sem aula</b>) e reposições (<b>aula extra</b>).</p>
-      <table class="t" id="excTable" style="width:auto"></table>
-      <div class="row"><button class="ghost" id="addExc">+ exceção</button></div>
-
-      <div class="row" style="margin-top:16px">
-        <button class="save" id="calSave">Salvar calendário</button>
-        <span id="calDirty" class="mini"></span>
-      </div>
-      <div id="calMsg" class="msg"></div>
-    </div>
-
-    <div class="card">
-      <h2>Prévia</h2>
-      <div id="calSummary" class="mini"></div>
-      <div class="legend">
-        <span style="--c:#e8f0fe">aula</span><span style="--c:#e6f4ea">aula extra</span>
-        <span style="--c:#fce8e6">sem aula (exceção)</span><span style="--c:#f8f9fa">sem aula</span>
-        <span style="--c:transparent">★ dia de atividade</span>
-      </div>
-      <div class="months" id="months"></div>
-      <h3>Atividades no período</h3>
-      <table class="t" id="actTable"></table>
     </div>
   </div>
 
@@ -252,12 +193,7 @@
     // ---------- state ----------
     let SEM = null;                 // "2026/2"
     let ROSTER = [];                // rows from the server
-    let CAL = null;                 // calendar being edited {start, end, schedule, exceptions}
-    let CAL_SAVED = "";             // JSON of the saved calendar (dirty check)
-    let ACTS = [];                  // [{id,title,openedAt}]
-    let ADAYS = null;               // {quizId: {students, days:[{date,n}]}} (loaded with the calendar tab)
     let PENDING = null;             // parsed import waiting for confirmation
-    const WD = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
     const STATUS_LABEL = { ativo: "ativo", cancelado: "cancelado", trancado: "trancado" };
 
     function guessSemester() {
@@ -266,11 +202,9 @@
 
     // ---------- tabs ----------
     function showTab(t) {
-      if (!["turma", "calendario"].includes(t)) t = "turma";
+      if (!["turma"].includes(t)) t = "turma";
       document.querySelectorAll(".tab[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
       $("pane-turma").classList.toggle("hidden", t !== "turma");
-      $("pane-calendario").classList.toggle("hidden", t !== "calendario");
-      if (t === "calendario" && SEM) loadActivityDays();
       try { sessionStorage.setItem("ilc-preparo-tab", t); } catch {}
     }
     document.querySelectorAll(".tab[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -293,9 +227,6 @@
         if (!/^\d{4}\/[12]$/.test(v)) { $("semSel").value = SEM; return; }
         return loadSemesters(v);
       }
-      if (calDirty() && !confirm("O calendário tem mudanças não salvas. Trocar de semestre mesmo assim?")) {
-        $("semSel").value = SEM; return;
-      }
       await loadSemester(v);
     });
 
@@ -306,12 +237,7 @@
       if (!r.ok) { say("msg", errOf(r), "err"); return; }
       say("msg", "");
       ROSTER = r.data.roster || [];
-      ACTS = r.data.activities || [];
-      const c = r.data.calendar;
-      CAL = { start: c?.start_date || "", end: c?.end_date || "", schedule: c?.schedule || {}, exceptions: c?.exceptions || [] };
-      CAL_SAVED = JSON.stringify(CAL);
-      renderRoster(); renderCalendar();
-      if (!$("pane-calendario").classList.contains("hidden")) loadActivityDays();
+      renderRoster();
     }
 
     // =====================================================================
@@ -479,157 +405,6 @@
         (d.invalid.length ? `\nE-mail inválido para: ${d.invalid.join(", ")}` : ""), d.unknown.length || d.invalid.length ? "warn" : "ok");
       await loadSemester(SEM);
     });
-
-    // =====================================================================
-    //  CALENDÁRIO
-    // =====================================================================
-    const calDirty = () => CAL && JSON.stringify(CAL) !== CAL_SAVED;
-    const iso = (d) => d.toISOString().slice(0, 10);                       // UTC dates throughout
-    const parseIso = (s) => new Date(s + "T00:00:00Z");
-    const SP_DAY = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" });
-    // An activity's day: where most students first answered; until that loads (or with no
-    // answers), the day it was (last) opened.
-    const actDay = (a) => ADAYS?.[a.id]?.days?.[0]?.date || SP_DAY.format(new Date(a.openedAt));
-    async function loadActivityDays() {
-      if (ADAYS) return;
-      $("calSummary").textContent = "Calculando os dias das atividades…";
-      const r = await api({ action: "activityDays" });
-      ADAYS = r.ok ? r.data.days : {};
-      if (!r.ok) say("calMsg", "Dias das atividades: " + errOf(r) + " (usando a data de abertura).", "warn");
-      if (CAL) renderPreview();
-    }
-    const calTurmas = () => [...new Set([...turmasOf(), ...Object.keys(CAL.schedule)])].sort();
-
-    // date -> {turmas:[...], kind: "cls"|"off"|"ext"|null, notes:[...]}
-    function dayInfo(d) {
-      const ds = iso(d), wd = d.getUTCDay();
-      const exc = CAL.exceptions.filter((x) => x.date === ds);
-      const turmas = [], notes = exc.map((x) => (x.turma ? x.turma + ": " : "") + (x.note || (x.kind === "extra" ? "aula extra" : "sem aula")));
-      let off = false, ext = false;
-      for (const t of calTurmas()) {
-        let has = (CAL.schedule[t] || []).includes(wd);
-        for (const x of exc) if (!x.turma || x.turma === t) {
-          if (x.kind === "sem_aula" && has) { has = false; off = true; }
-          if (x.kind === "extra" && !has) { has = true; ext = true; }
-        }
-        if (has) turmas.push(t);
-      }
-      return { turmas, kind: ext ? "ext" : turmas.length ? "cls" : off ? "off" : null, notes };
-    }
-
-    function renderCalendar() {
-      $("calStart").value = CAL.start; $("calEnd").value = CAL.end;
-      const ts = calTurmas();
-      $("schedTable").innerHTML = `<tr><th>Turma</th><th>Dias de aula</th></tr>` + (ts.length ? ts.map((t) =>
-        `<tr><td><b>${esc(t)}</b></td><td><span class="wk">${WD.map((w, i) =>
-          `<label><input type="checkbox" data-t="${esc(t)}" data-d="${i}"${(CAL.schedule[t] || []).includes(i) ? " checked" : ""}>${w}</label>`).join("")}</span></td></tr>`).join("")
-        : `<tr><td colspan="2" class="mini">Importe a turma primeiro (aba Turma) ou adicione uma turma abaixo.</td></tr>`);
-      const tOpts = (sel) => `<option value="">todas</option>` + ts.map((t) => `<option${t === sel ? " selected" : ""}>${esc(t)}</option>`).join("");
-      $("excTable").innerHTML = CAL.exceptions.length
-        ? `<tr><th>Data</th><th>Turma</th><th>Tipo</th><th>Observação</th><th></th></tr>` +
-          CAL.exceptions.map((x, i) => `<tr data-i="${i}">
-            <td><input type="date" data-f="date" value="${esc(x.date)}"></td>
-            <td><select data-f="turma">${tOpts(x.turma)}</select></td>
-            <td><select data-f="kind"><option value="sem_aula"${x.kind === "sem_aula" ? " selected" : ""}>sem aula</option>
-                <option value="extra"${x.kind === "extra" ? " selected" : ""}>aula extra</option></select></td>
-            <td><input data-f="note" value="${esc(x.note || "")}" placeholder="ex.: feriado" style="width:200px"></td>
-            <td><button class="x" data-del="${i}" title="remover">✕</button></td></tr>`).join("")
-        : `<tr><td class="mini">Nenhuma exceção.</td></tr>`;
-      renderPreview();
-    }
-
-    function renderPreview() {
-      $("calDirty").textContent = calDirty() ? "● mudanças não salvas" : "";
-      const box = $("months"), sumEl = $("calSummary");
-      if (!CAL.start || !CAL.end || CAL.end < CAL.start) {
-        box.innerHTML = ""; sumEl.textContent = "Defina o início e o fim para ver a prévia.";
-        $("actTable").innerHTML = ""; return;
-      }
-      const start = parseIso(CAL.start), end = parseIso(CAL.end);
-      const acts = {}; for (const a of ACTS) { const d = actDay(a); (acts[d] = acts[d] || []).push(a); }
-      const count = {}; calTurmas().forEach((t) => count[t] = 0);
-      let html = "";
-      for (let m = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1)); m <= end;
-           m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1))) {
-        const title = m.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
-        let g = WD.map((w) => `<div class="hd">${w[0]}</div>`).join("");
-        for (let i = 0; i < m.getUTCDay(); i++) g += `<div class="day out"></div>`;
-        for (let d = new Date(m); d.getUTCMonth() === m.getUTCMonth(); d = new Date(d.getTime() + 864e5)) {
-          const ds = iso(d), inside = d >= start && d <= end;
-          if (!inside) { g += `<div class="day out"><span class="n">${d.getUTCDate()}</span></div>`; continue; }
-          const inf = dayInfo(d);
-          inf.turmas.forEach((t) => count[t]++);
-          const a = acts[ds] || [];
-          const tip = [...inf.notes, ...(inf.turmas.length ? ["aula: " + inf.turmas.join(", ")] : []), ...a.map((x) => "★ " + x.title)].join("\n");
-          g += `<div class="day ${inf.kind || ""}" title="${esc(tip)}"><span class="n">${d.getUTCDate()}</span>` +
-               (a.length ? `<span class="act">★</span>` : "") +
-               `<span class="tt">${esc(inf.turmas.join(" "))}</span></div>`;
-        }
-        html += `<div class="month"><h4>${esc(title)}</h4><div class="grid">${g}</div></div>`;
-      }
-      box.innerHTML = html;
-      sumEl.innerHTML = Object.keys(count).length
-        ? "Aulas no período: " + Object.entries(count).map(([t, n]) => `<b>${esc(t)}</b> ${n}`).join(" · ")
-        : "Nenhuma turma com dias de aula.";
-      const inRange = ACTS.filter((a) => { const d = actDay(a); return d >= CAL.start && d <= CAL.end; })
-                          .sort((a, b) => actDay(a).localeCompare(actDay(b)) || a.title.localeCompare(b.title));
-      const fmtD = (d) => parseIso(d).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "UTC" });
-      $("actTable").innerHTML = inRange.length
-        ? `<tr><th>Dia</th><th>Atividade</th><th>Alunos nesse dia</th><th>Dia de aula de</th></tr>` + inRange.map((a) => {
-            const d = actDay(a), inf = dayInfo(parseIso(d)), A = ADAYS?.[a.id];
-            const top = A?.days?.[0], opened = SP_DAY.format(new Date(a.openedAt));
-            const who = !ADAYS ? "…" : !top ? `<span class="mini">sem respostas (data de abertura)</span>`
-              : `${top.n} de ${A.students}` + (A.days[1] ? ` <span class="mini">(depois: ${A.days.slice(1).map((x) => `${fmtD(x.date)} ${x.n}`).join(", ")})</span>` : "");
-            return `<tr><td class="num">${fmtD(d)}</td>
-              <td>${esc(a.title)}${opened !== d ? ` <span class="mini">· aberta por último em ${fmtD(opened)}</span>` : ""}</td>
-              <td class="num">${who}</td>
-              <td>${inf.turmas.length ? esc(inf.turmas.join(", ")) : `<span class="warn">⚠ nenhuma turma tem aula nesse dia</span>`}</td></tr>`;
-          }).join("")
-        : `<tr><td class="mini">Nenhuma atividade nesse período.</td></tr>`;
-    }
-
-    $("calStart").addEventListener("change", (e) => { CAL.start = e.target.value; renderPreview(); });
-    $("calEnd").addEventListener("change", (e) => { CAL.end = e.target.value; renderPreview(); });
-    $("schedTable").addEventListener("change", (e) => {
-      const t = e.target.dataset.t, d = +e.target.dataset.d; if (!t) return;
-      const s = new Set(CAL.schedule[t] || []); e.target.checked ? s.add(d) : s.delete(d);
-      CAL.schedule[t] = [...s].sort(); renderPreview();
-    });
-    $("addTurma").addEventListener("click", () => {
-      const t = $("newTurma").value.trim().toUpperCase();
-      if (!/^[A-Z0-9]{1,8}$/.test(t)) { say("calMsg", "Turma: até 8 letras ou números.", "err"); return; }
-      if (!CAL.schedule[t]) CAL.schedule[t] = [];
-      $("newTurma").value = ""; say("calMsg", ""); renderCalendar();
-    });
-    $("addExc").addEventListener("click", () => {
-      CAL.exceptions.push({ date: CAL.start || iso(new Date()), turma: null, kind: "sem_aula", note: "" });
-      renderCalendar();
-    });
-    $("excTable").addEventListener("click", (e) => {
-      const i = e.target.dataset.del; if (i === undefined) return;
-      CAL.exceptions.splice(+i, 1); renderCalendar();
-    });
-    $("excTable").addEventListener("change", (e) => {
-      const tr = e.target.closest("tr[data-i]"), f = e.target.dataset.f; if (!tr || !f) return;
-      const x = CAL.exceptions[+tr.dataset.i];
-      x[f] = f === "turma" ? (e.target.value || null) : e.target.value;
-      renderPreview();
-    });
-    $("excTable").addEventListener("input", (e) => {   // note: keep focus while typing
-      const tr = e.target.closest("tr[data-i]"); if (!tr || e.target.dataset.f !== "note") return;
-      CAL.exceptions[+tr.dataset.i].note = e.target.value; $("calDirty").textContent = calDirty() ? "● mudanças não salvas" : "";
-    });
-    $("calSave").addEventListener("click", async () => {
-      $("calSave").disabled = true;
-      const r = await api({ action: "saveCalendar", semester: SEM, start: CAL.start, end: CAL.end,
-                            schedule: CAL.schedule, exceptions: CAL.exceptions });
-      $("calSave").disabled = false;
-      if (!r.ok) { say("calMsg", errOf(r), "err"); return; }
-      CAL.exceptions.sort((a, b) => a.date.localeCompare(b.date));
-      CAL_SAVED = JSON.stringify(CAL);
-      say("calMsg", "✓ Calendário salvo.", "ok"); renderCalendar();
-    });
-    window.addEventListener("beforeunload", (e) => { if (calDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
     // ---------- start ----------
     async function init() {

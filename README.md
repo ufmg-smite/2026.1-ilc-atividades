@@ -35,9 +35,9 @@ the last version counts.
 | `correcao.html` | Grading page — review one question across all students, keyboard-driven |
 | `supabase/correction.sql` | Schema for the correction app (`correction_*` tables) |
 | `supabase/functions/correction/` | Edge Function serving the grading queue and the audit log |
-| `preparo.html` | Semester preparation (teachers only): class roster from the official PDFs (read in the browser with `lib/pdfjs`), course calendar; more tabs to come |
+| `preparo.html` | Semester preparation (teachers only): class roster from the official PDFs (read in the browser with `lib/pdfjs`); more tabs to come |
 | `roster-pdf.js` | Parser of the official "Lista para Assinaturas" PDFs (pdf.js text layer) |
-| `supabase/preparo.sql`, `supabase/functions/preparo/` | `roster` + `course_calendar` tables and their teacher-only Edge Function |
+| `supabase/preparo.sql`, `supabase/functions/preparo/` | `roster` table and its teacher-only Edge Function |
 | `pipeline/` | Local pipeline: preprocess, transcribe and pre-grade the scans offline |
 
 ## Notes

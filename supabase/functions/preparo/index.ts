@@ -2,8 +2,7 @@
 //  Supabase Edge Function: preparo
 //  Backend of preparo.html — preparing a semester without Claude.
 //  Phase 0: the class roster (from the official UFMG lists, parsed IN THE
-//  BROWSER with pdf.js — only the extracted rows reach this function) and the
-//  course calendar (class weekdays per turma, holidays, extra classes).
+//  BROWSER with pdf.js — only the extracted rows reach this function).
 //
 //  TEACHERS ONLY. Separate from `correction` on purpose: a bug while preparing
 //  a semester must never break a correction in progress.
@@ -110,11 +109,9 @@ async function rateHit(bucket: string): Promise<void> {
 const SEMESTER_RE = /^\d{4}\/[12]$/;               // "2026/2", as printed on the lists
 const MATR_RE = /^\d{6,12}$/;
 const TURMA_RE = /^[A-Za-z0-9]{0,8}$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const STATUSES = new Set(["ativo", "cancelado", "trancado"]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const clean = (s: unknown, max: number) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const validDate = (s: string) => DATE_RE.test(s) && !isNaN(new Date(s + "T00:00:00Z").getTime());
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -142,8 +139,7 @@ Deno.serve(async (req) => {
     // Semesters known from either table, newest first.
     if (action === "listSemesters") {
       const a = await rowsAll(`roster?select=semester&order=semester.desc`);
-      const b = await rows(`course_calendar?select=semester`);
-      const set = new Set<string>([...a.map((r) => r.semester), ...b.map((r) => r.semester)]);
+      const set = new Set<string>(a.map((r) => r.semester));
       return json({ ok: true, semesters: [...set].sort().reverse() }, 200);
     }
 
@@ -154,37 +150,49 @@ Deno.serve(async (req) => {
         `roster?semester=eq.${enc(sem)}&select=matricula,nome,turma,email,status,obs,source,updated_at,updated_by` +
         `&order=turma,nome`,
       );
-      const cal = (await rows(`course_calendar?semester=eq.${enc(sem)}&select=*`))[0] || null;
-      // Days with an in-class activity = the day each activity was opened.
-      const quizzes = await rows(
-        `quizzes?opened_at=not.is.null&select=id,title,opened_at,archived&order=opened_at`,
-      );
-      const activities = quizzes.map((q) => ({ id: q.id, title: q.title, openedAt: q.opened_at, archived: !!q.archived }));
-      return json({ ok: true, roster, calendar: cal, activities }, 200);
+      return json({ ok: true, roster }, 200);
     }
 
-    // The day each activity was really done: the (Brasília) day on which most
-    // students first sent an answer. `opened_at` is the LAST opening, so a reopened
-    // activity would land on the wrong day. Loaded on demand (reads submissions).
-    if (action === "activityDays") {
-      const quizzes = await rows(`quizzes?opened_at=not.is.null&select=id`);
-      const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" });
-      const out: Record<string, any> = {};
-      await Promise.all(quizzes.map(async (q) => {
+    // Who sent each activity, and when: one row per student x activity x day (Brasília),
+    // with the first and last send time of that day. Everything needed to date the
+    // attendance lists outside the platform (exam takers are in the grades CSV).
+    if (action === "submissionsTable") {
+      const [quizzes, emails, access] = await Promise.all([
+        rows(`quizzes?select=id,title,opened_at&order=id`),
+        rowsAll(`student_emails?select=email,matricula&order=email`),
+        rowsAll(`student_access?preview=eq.false&select=matricula,nome&order=matricula`),
+      ]);
+      const emailMat = new Map(emails.map((e: any) => [String(e.email).toLowerCase().trim(), e.matricula]));
+      const nomeOf = new Map(access.map((a: any) => [a.matricula, a.nome]));
+      const stamp = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+      });
+      const out: any[] = [];
+      await Promise.all(quizzes.map(async (q: any) => {
         const subs = await rowsAll(
           `submissions?quiz_id=eq.${enc(q.id)}&select=student_name,student_email,created_at&order=created_at,id`,
         );
-        const first = new Map<string, string>();          // student -> day of first submission
+        const agg = new Map<string, any>();
         for (const r of subs) {
-          const k = (r.student_email || "").toLowerCase() || (r.student_name || "").toLowerCase();
-          if (k && !first.has(k)) first.set(k, day.format(new Date(r.created_at)));
+          const email = String(r.student_email || "").toLowerCase().trim();
+          const ts = stamp.format(new Date(r.created_at));          // "2026-08-17 19:05:03"
+          const day = ts.slice(0, 10), time = ts.slice(11);
+          const k = `${email || "nome:" + (r.student_name || "")}|${day}`;
+          let a = agg.get(k);
+          if (!a) {
+            const matricula = emailMat.get(email) || "";
+            agg.set(k, a = { quiz: q.id, matricula, nome: nomeOf.get(matricula) || r.student_name || "",
+                             email, day, first: time, last: time, n: 0 });
+          }
+          a.last = time; a.n++;
         }
-        const per: Record<string, number> = {};
-        for (const d of first.values()) per[d] = (per[d] || 0) + 1;
-        const ranked = Object.entries(per).sort((a, b) => b[1] - a[1]);
-        out[q.id] = { students: first.size, days: ranked.slice(0, 3).map(([d, n]) => ({ date: d, n })) };
+        out.push(...agg.values());
       }));
-      return json({ ok: true, days: out }, 200);
+      out.sort((a, b) => a.quiz.localeCompare(b.quiz) || a.day.localeCompare(b.day) ||
+                         a.nome.localeCompare(b.nome, "pt-BR"));
+      return json({ ok: true, rows: out,
+        quizzes: quizzes.map((q: any) => ({ id: q.id, title: q.title, openedAt: q.opened_at })) }, 200);
     }
 
     // Upsert the rows read from one or more official lists. Never deletes: a
@@ -273,43 +281,6 @@ Deno.serve(async (req) => {
         if (res.ok) updated++;
       }
       return json({ ok: true, updated, unknown, invalid }, 200);
-    }
-
-    if (action === "saveCalendar") {
-      const sem = String(p.semester || "");
-      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
-      const start = String(p.start || ""), end = String(p.end || "");
-      if (start && !validDate(start)) return json({ error: "Data de início inválida" }, 400);
-      if (end && !validDate(end)) return json({ error: "Data de fim inválida" }, 400);
-      if (start && end && end < start) return json({ error: "O fim vem antes do início" }, 400);
-      const schedule: Record<string, number[]> = {};
-      for (const [t, days] of Object.entries(p.schedule || {})) {
-        const turma = clean(t, 8).toUpperCase();
-        if (!turma || !TURMA_RE.test(turma)) return json({ error: `Turma inválida: ${t}` }, 400);
-        const ds = [...new Set((Array.isArray(days) ? days : []).map(Number))]
-          .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort();
-        schedule[turma] = ds;
-      }
-      const exceptions: any[] = [];
-      for (const x of (Array.isArray(p.exceptions) ? p.exceptions : []).slice(0, 200)) {
-        const date = String(x.date || "");
-        if (!validDate(date)) return json({ error: `Data inválida: ${date}` }, 400);
-        const kind = x.kind === "extra" ? "extra" : "sem_aula";
-        const turma = x.turma ? clean(x.turma, 8).toUpperCase() : null;
-        if (turma && !TURMA_RE.test(turma)) return json({ error: `Turma inválida: ${x.turma}` }, 400);
-        exceptions.push({ date, turma, kind, note: clean(x.note, 120) });
-      }
-      exceptions.sort((a, b) => a.date.localeCompare(b.date));
-      const res = await db(`course_calendar?on_conflict=semester`, {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({
-          semester: sem, start_date: start || null, end_date: end || null, schedule, exceptions,
-          updated_at: new Date().toISOString(), updated_by: who.email,
-        }),
-      });
-      if (!res.ok) return json({ error: "Falha ao salvar", detail: (await res.text()).slice(0, 200) }, 500);
-      return json({ ok: true }, 200);
     }
 
     return json({ error: "Ação desconhecida" }, 400);

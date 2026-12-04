@@ -106,7 +106,11 @@
       de 0 a 100 — a mesma do relatório do aluno (base e arredondamento da correção; nas atividades sem
       relatório, base = soma dos pontos de todas as questões). Célula vazia = não fez / sem caderno;
       “incompleta” = ainda há resposta sem nota.</p>
-    <div class="row"><button class="status" id="notasBtn">Baixar CSV de notas</button></div>
+    <div class="row"><button class="status" id="notasBtn">Baixar CSV de notas</button>
+      <button class="ghost" id="enviosBtn">Baixar envios das atividades (CSV)</button></div>
+    <p class="hint">Envios: uma linha por aluno × atividade × dia, com o primeiro e o último envio do dia
+      (horário de Brasília). Serve para datar as listas de presença fora da plataforma; quem fez cada prova
+      está no CSV de notas.</p>
     <div id="notasMsg" class="hint" style="white-space:pre-wrap"></div>
   </div>
 
@@ -417,6 +421,44 @@
       } finally { btn.disabled = false; }
     }
     $("notasBtn").addEventListener("click", downloadGrades);
+
+    // Who sent each activity and when (preparo function, teachers only).
+    async function downloadSubmissions() {
+      const btn = $("enviosBtn"), msg = $("notasMsg");
+      btn.disabled = true; msg.textContent = "Lendo os envios…";
+      try {
+        const token = await getValidToken();
+        let r, d = {};
+        try {
+          r = await fetch(SUPABASE_URL + "/functions/v1/preparo", { method: "POST", headers: { "Content-Type": "application/json",
+            Authorization: "Bearer " + token }, body: JSON.stringify({ action: "submissionsTable" }) });
+          d = await r.json().catch(() => ({}));
+        } catch { msg.textContent = "Falha de conexão (a função preparo está implantada?)."; return; }
+        if (!r.ok || !d.ok) { msg.textContent = d.message || d.error || "Não foi possível ler os envios."; return; }
+        const q = (v) => { const t = v == null ? "" : String(v); return /[",;\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+        const quiz = new Map(d.quizzes.map((x) => [x.id, x]));
+        const fmt = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit",
+          day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+        const head = ["matricula", "nome", "email", "atividade_id", "atividade", "dia", "primeiro_envio", "ultimo_envio",
+                      "envios", "aberta_por_ultimo_em"];
+        const lines = [head.join(",")];
+        for (const x of d.rows) {
+          const qz = quiz.get(x.quiz) || {};
+          lines.push([x.matricula, x.nome, x.email, x.quiz, qz.title || "", x.day, x.first, x.last, x.n,
+                      qz.openedAt ? fmt.format(new Date(qz.openedAt)) : ""].map(q).join(","));
+        }
+        const blob = new Blob(["\ufeff" + lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `envios_atividades_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+        const noMat = d.rows.filter((x) => !x.matricula).length;
+        msg.textContent = `✓ ${d.rows.length} linhas (${d.quizzes.length} atividades).` +
+          (noMat ? `\n${noMat} linhas sem matrícula (e-mail não vinculado) — ficam no CSV com o nome digitado.` : "");
+      } finally { btn.disabled = false; }
+    }
+    $("enviosBtn").addEventListener("click", downloadSubmissions);
 
     async function loadRelat() {
       syncRelat();
