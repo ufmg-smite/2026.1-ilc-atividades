@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Preparação do semestre</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, Roboto, Arial, sans-serif;
+           background:#f1f3f4; margin:0; padding:24px 12px 60px; color:#202124; }
+    .card { max-width: 980px; margin: 0 auto 14px; background:#fff; overflow-x:auto;
+            border:1px solid #dadce0; border-radius:8px; padding:20px 22px; }
+    h1 { font-size:22px; font-weight:500; margin:0 0 4px; }
+    h2 { font-size:17px; font-weight:500; margin:0 0 10px; }
+    h3 { font-size:15px; font-weight:600; margin:18px 0 8px; }
+    p.sub { color:#5f6368; font-size:13px; margin:0 0 8px; }
+    label { font-size:13px; color:#5f6368; }
+    input, select { padding:7px 9px; border:1px solid #dadce0; border-radius:6px; font:inherit; font-size:14px; background:#fff; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+    button { border:0; border-radius:6px; padding:8px 14px; font-size:14px; cursor:pointer; color:#fff; background:#1a73e8; }
+    button.save { background:#188038; } button.ghost { background:#fff; color:#1a73e8; border:1px solid #1a73e8; }
+    button.x { background:none; color:#5f6368; padding:2px 6px; font-size:15px; }
+    button:disabled { opacity:.5; cursor:default; }
+    .hidden { display:none !important; }
+    .mini { color:#5f6368; font-size:12px; }
+    .err { color:#d93025; } .ok { color:#188038; } .warn { color:#b06000; }
+    .msg { font-size:14px; min-height:18px; margin-top:8px; white-space:pre-wrap; }
+    .pill { display:inline-block; padding:1px 9px; border-radius:12px; font-weight:600; font-size:12px; background:#e6f4ea; color:#188038; }
+    .pill.off { background:#eee; color:#5f6368; } .pill.tr { background:#fef7e0; color:#b06000; }
+    .navbtn { display:inline-block; padding:6px 11px; border:1px solid #dadce0; border-radius:6px;
+              text-decoration:none; color:#1a73e8; font-size:14px; background:#fff; }
+    .tabs { display:flex; gap:4px; flex-wrap:wrap; border-bottom:1px solid #dadce0; margin-top:14px; }
+    .tab { background:none; color:#5f6368; border-radius:6px 6px 0 0; padding:8px 14px; border:1px solid transparent; border-bottom:0; }
+    .tab.on { color:#1a73e8; border-color:#dadce0; background:#fff; margin-bottom:-1px; font-weight:600; }
+    .tab.soon { opacity:.55; cursor:default; }
+    table.t { width:100%; border-collapse:collapse; margin-top:8px; font-size:14px; }
+    table.t th { text-align:left; font-size:12px; color:#5f6368; font-weight:600; padding:6px; border-bottom:1px solid #dadce0; white-space:nowrap; }
+    table.t td { padding:5px 6px; border-bottom:1px solid #f1f3f4; vertical-align:middle; }
+    table.t td.num { font-variant-numeric:tabular-nums; color:#5f6368; font-size:13px; white-space:nowrap; }
+    table.t input.em { width:100%; min-width:180px; padding:4px 7px; font-size:13px; }
+    table.t select { padding:3px 5px; font-size:13px; }
+    tr.left td { color:#80868b; }
+    .scroll { max-height:520px; overflow:auto; border:1px solid #f1f3f4; border-radius:6px; }
+    .drop { border:2px dashed #dadce0; border-radius:8px; padding:16px; text-align:center; color:#5f6368; font-size:14px; margin-top:8px; }
+    .drop.over { border-color:#1a73e8; background:#e8f0fe; }
+    .diff { background:#fafafa; border:1px solid #e0e0e0; border-radius:8px; padding:12px; margin-top:12px; }
+    .diff details { margin-top:6px; font-size:14px; } .diff summary { cursor:pointer; }
+    .diff ul { margin:4px 0 0; padding-left:20px; font-size:13px; }
+    /* calendar */
+    .wk { display:inline-flex; gap:4px; } .wk label { display:inline-flex; align-items:center; gap:3px; color:#202124; }
+    .wk input { margin:0; }
+    .months { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:14px; margin-top:10px; }
+    .month h4 { margin:0 0 4px; font-size:13px; font-weight:600; } .month h4::first-letter { text-transform:uppercase; }
+    .grid { display:grid; grid-template-columns:repeat(7, 1fr); gap:2px; font-size:11px; }
+    .grid .hd { color:#80868b; text-align:center; }
+    .day { border-radius:4px; min-height:34px; padding:2px 3px; background:#f8f9fa; color:#9aa0a6; position:relative; }
+    .day.out { background:none; }
+    .day.cls { background:#e8f0fe; color:#174ea6; }
+    .day.off { background:#fce8e6; color:#a50e0e; }
+    .day.ext { background:#e6f4ea; color:#137333; }
+    .day .n { font-weight:600; } .day .tt { font-size:9px; line-height:1.15; display:block; }
+    .day .act { position:absolute; top:1px; right:3px; color:#b06000; font-size:11px; }
+    .legend { display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:#5f6368; margin-top:8px; }
+    .legend span::before { content:""; display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:4px; vertical-align:-1px; background:var(--c); }
+  </style>
+</head>
+<body>
+  <script>
+    const SUPABASE_URL = "https://rftveyvbitiysymutdir.supabase.co";
+    const PREP_URL = SUPABASE_URL + "/functions/v1/preparo";
+    // anon key is public by design (RLS denies data; it only signs users in)
+    const SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJmdHZleXZiaXRpeXN5bXV0ZGlyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODYzNzczNjMsImV4cCI6MjEwMTk1MzM2M30.N1Pg5DV5S1vxx_fo6gKsYtGHoEN2xqRXEoBX58Avako";
+  </script>
+
+  <div class="card">
+    <h1>Preparação do semestre</h1>
+    <div id="loggedOut">
+      <div class="row"><button id="googleBtn">Entrar com Google</button></div>
+      <p class="mini">Página restrita aos docentes.</p>
+    </div>
+    <div id="loggedIn" class="hidden">
+      <p class="sub">Conectado como <strong id="whoEmail"></strong>
+        <button class="ghost" id="logoutBtn" style="margin-left:8px;padding:3px 10px;">Sair</button></p>
+      <div class="row">
+        <a class="navbtn" href="./admin.html">← Painel</a>
+        <a class="navbtn" href="./correcao.html">📝 Correção</a>
+        <label style="margin-left:auto">Semestre
+          <select id="semSel"></select></label>
+      </div>
+      <div class="tabs" id="tabs">
+        <button class="tab" data-tab="turma">Turma</button>
+        <button class="tab" data-tab="calendario">Calendário</button>
+        <button class="tab soon" disabled title="em breve">Provas</button>
+        <button class="tab soon" disabled title="em breve">Presença</button>
+        <button class="tab soon" disabled title="em breve">Gabaritos e relatórios</button>
+        <button class="tab soon" disabled title="em breve">Notas e arquivo</button>
+      </div>
+    </div>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <!-- ===================== Turma ===================== -->
+  <div id="pane-turma" class="hidden">
+    <div class="card">
+      <h2>Importar as listas oficiais</h2>
+      <p class="sub">Os PDFs “Lista para Assinaturas” do sistema acadêmico (um por turma). A leitura é feita
+        <b>neste navegador</b>; só as linhas (matrícula, nome, turma, situação) são enviadas. Importar nunca apaga
+        ninguém: quem sumiu de uma lista mais nova continua na turma e aparece marcado abaixo.</p>
+      <div class="drop" id="pdfDrop">Arraste os PDFs aqui ou
+        <label style="color:#1a73e8;cursor:pointer;text-decoration:underline">escolha os arquivos
+          <input type="file" id="pdfIn" accept="application/pdf,.pdf" multiple class="hidden"></label></div>
+      <div id="importBox" class="hidden">
+        <table class="t" id="fileTable"></table>
+        <div class="diff" id="diffBox"></div>
+        <div class="row">
+          <button class="save" id="importSave">Salvar</button>
+          <button class="ghost" id="importCancel">Cancelar</button>
+        </div>
+      </div>
+      <div id="importMsg" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Alunos <span class="mini" id="rosterCount"></span></h2>
+      <div id="rosterSummary" class="mini"></div>
+      <div class="row">
+        <input id="rSearch" placeholder="Buscar por nome, matrícula ou e-mail" style="flex:1;min-width:200px">
+        <select id="rTurma"></select>
+        <select id="rStatus">
+          <option value="">todas as situações</option><option value="ativo">ativos</option>
+          <option value="cancelado">cancelados</option><option value="trancado">trancados</option>
+          <option value="sem-email">sem e-mail</option>
+        </select>
+      </div>
+      <div class="scroll" style="margin-top:8px"><table class="t" id="rosterTable"></table></div>
+      <div id="rosterMsg" class="msg"></div>
+
+      <h3>E-mails (opcional)</h3>
+      <p class="sub">Um CSV com a matrícula e o e-mail em cada linha (a ordem das colunas e o cabeçalho não importam).
+        Só atualiza quem já está na turma. Também dá para digitar direto na tabela.</p>
+      <div class="row">
+        <label class="navbtn" style="cursor:pointer">Escolher CSV…
+          <input type="file" id="emailIn" accept=".csv,.txt,text/csv" class="hidden"></label>
+      </div>
+      <div id="emailMsg" class="msg"></div>
+    </div>
+  </div>
+
+  <!-- ===================== Calendário ===================== -->
+  <div id="pane-calendario" class="hidden">
+    <div class="card">
+      <h2>Calendário da disciplina</h2>
+      <p class="sub">Define os dias de aula de cada turma. É a base da detecção automática das datas nas listas de
+        presença (só os dias de aula são candidatos). O dia de cada atividade (o dia em que a maioria dos alunos
+        enviou a primeira resposta) aparece marcado com ★.</p>
+      <div class="row">
+        <label>Início <input type="date" id="calStart"></label>
+        <label>Fim <input type="date" id="calEnd"></label>
+      </div>
+      <h3>Dias da semana de cada turma</h3>
+      <table class="t" id="schedTable" style="width:auto"></table>
+      <div class="row"><input id="newTurma" placeholder="outra turma (ex.: TB1)" style="width:170px">
+        <button class="ghost" id="addTurma">+ turma</button></div>
+
+      <h3>Exceções</h3>
+      <p class="sub">Feriados, recessos, aulas canceladas (<b>sem aula</b>) e reposições (<b>aula extra</b>).</p>
+      <table class="t" id="excTable" style="width:auto"></table>
+      <div class="row"><button class="ghost" id="addExc">+ exceção</button></div>
+
+      <div class="row" style="margin-top:16px">
+        <button class="save" id="calSave">Salvar calendário</button>
+        <span id="calDirty" class="mini"></span>
+      </div>
+      <div id="calMsg" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Prévia</h2>
+      <div id="calSummary" class="mini"></div>
+      <div class="legend">
+        <span style="--c:#e8f0fe">aula</span><span style="--c:#e6f4ea">aula extra</span>
+        <span style="--c:#fce8e6">sem aula (exceção)</span><span style="--c:#f8f9fa">sem aula</span>
+        <span style="--c:transparent">★ dia de atividade</span>
+      </div>
+      <div class="months" id="months"></div>
+      <h3>Atividades no período</h3>
+      <table class="t" id="actTable"></table>
+    </div>
+  </div>
+
+  <script>
+  (function () {
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const pl = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    function say(id, text, cls) { const e = $(id); e.className = "msg " + (cls || ""); e.textContent = text || ""; }
+
+    // ---------- Supabase Auth (Google login; session in sessionStorage, as in admin.html) ----------
+    const SESS_LS = "ilc-supa-session";
+    const loadSession = () => { try { return JSON.parse(sessionStorage.getItem(SESS_LS) || "null"); } catch { return null; } };
+    const saveSession = (s) => sessionStorage.setItem(SESS_LS, JSON.stringify(s));
+    const clearSession = () => sessionStorage.removeItem(SESS_LS);
+    function captureHash() {
+      if (!location.hash || location.hash.indexOf("access_token") < 0) return;
+      const h = new URLSearchParams(location.hash.slice(1));
+      const at = h.get("access_token");
+      if (at) saveSession({ access_token: at, refresh_token: h.get("refresh_token"),
+        expires_at: Date.now() + (parseInt(h.get("expires_in") || "3600", 10)) * 1000 });
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    async function getValidToken() {
+      const s = loadSession();
+      if (!s || !s.access_token) return null;
+      if (Date.now() < s.expires_at - 60000) return s.access_token;
+      if (!s.refresh_token) { clearSession(); return null; }
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+          method: "POST", headers: { apikey: SUPABASE_ANON, "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: s.refresh_token }) });
+        if (!res.ok) { clearSession(); return null; }
+        const d = await res.json();
+        saveSession({ access_token: d.access_token, refresh_token: d.refresh_token,
+          expires_at: Date.now() + (d.expires_in || 3600) * 1000 });
+        return d.access_token;
+      } catch { return null; }
+    }
+    function signInGoogle() {
+      const redirect = location.origin + location.pathname;
+      location.href = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirect)}`;
+    }
+    async function signOut() {
+      const s = loadSession();
+      if (s && s.access_token) {
+        try { await fetch(`${SUPABASE_URL}/auth/v1/logout`, { method: "POST",
+          headers: { apikey: SUPABASE_ANON, Authorization: "Bearer " + s.access_token } }); } catch {}
+      }
+      clearSession(); location.reload();
+    }
+    async function api(payload) {
+      const headers = { "Content-Type": "application/json" };
+      const token = await getValidToken();
+      if (token) headers.Authorization = "Bearer " + token;
+      let res;
+      try { res = await fetch(PREP_URL, { method: "POST", headers, body: JSON.stringify(payload) }); }
+      catch { return { ok: false, status: 0, data: { error: "Falha de conexão com o servidor (a função `preparo` foi implantada?)." } }; }
+      let data = {}; try { data = await res.json(); } catch {}
+      return { ok: res.ok && data.ok !== false, status: res.status, data };
+    }
+    const errOf = (r) => r.data.message || r.data.error || `Falha (HTTP ${r.status}).`;
+
+    // ---------- state ----------
+    let SEM = null;                 // "2026/2"
+    let ROSTER = [];                // rows from the server
+    let CAL = null;                 // calendar being edited {start, end, schedule, exceptions}
+    let CAL_SAVED = "";             // JSON of the saved calendar (dirty check)
+    let ACTS = [];                  // [{id,title,openedAt}]
+    let ADAYS = null;               // {quizId: {students, days:[{date,n}]}} (loaded with the calendar tab)
+    let PENDING = null;             // parsed import waiting for confirmation
+    const WD = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+    const STATUS_LABEL = { ativo: "ativo", cancelado: "cancelado", trancado: "trancado" };
+
+    function guessSemester() {
+      const d = new Date(); return `${d.getFullYear()}/${d.getMonth() < 7 ? 1 : 2}`;
+    }
+
+    // ---------- tabs ----------
+    function showTab(t) {
+      if (!["turma", "calendario"].includes(t)) t = "turma";
+      document.querySelectorAll(".tab[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
+      $("pane-turma").classList.toggle("hidden", t !== "turma");
+      $("pane-calendario").classList.toggle("hidden", t !== "calendario");
+      if (t === "calendario" && SEM) loadActivityDays();
+      try { sessionStorage.setItem("ilc-preparo-tab", t); } catch {}
+    }
+    document.querySelectorAll(".tab[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+    // ---------- semester ----------
+    async function loadSemesters(prefer) {
+      const r = await api({ action: "listSemesters" });
+      const list = r.ok ? r.data.semesters : [];
+      const want = prefer || SEM || list[0] || guessSemester();
+      const all = [...new Set([...list, want, guessSemester()])].sort().reverse();
+      $("semSel").innerHTML = all.map((s) => `<option>${esc(s)}</option>`).join("") +
+        `<option value="__new">outro…</option>`;
+      $("semSel").value = want;
+      await loadSemester(want);
+    }
+    $("semSel").addEventListener("change", async () => {
+      let v = $("semSel").value;
+      if (v === "__new") {
+        v = (prompt("Semestre (ex.: 2027/1):", "") || "").trim();
+        if (!/^\d{4}\/[12]$/.test(v)) { $("semSel").value = SEM; return; }
+        return loadSemesters(v);
+      }
+      if (calDirty() && !confirm("O calendário tem mudanças não salvas. Trocar de semestre mesmo assim?")) {
+        $("semSel").value = SEM; return;
+      }
+      await loadSemester(v);
+    });
+
+    async function loadSemester(sem) {
+      SEM = sem; PENDING = null; $("importBox").classList.add("hidden");
+      say("msg", "Carregando…");
+      const r = await api({ action: "getSemester", semester: sem });
+      if (!r.ok) { say("msg", errOf(r), "err"); return; }
+      say("msg", "");
+      ROSTER = r.data.roster || [];
+      ACTS = r.data.activities || [];
+      const c = r.data.calendar;
+      CAL = { start: c?.start_date || "", end: c?.end_date || "", schedule: c?.schedule || {}, exceptions: c?.exceptions || [] };
+      CAL_SAVED = JSON.stringify(CAL);
+      renderRoster(); renderCalendar();
+      if (!$("pane-calendario").classList.contains("hidden")) loadActivityDays();
+    }
+
+    // =====================================================================
+    //  TURMA
+    // =====================================================================
+    let PDFJS = null, ROSTER_PDF = null;
+    async function loadPdfjs() {
+      if (!PDFJS) {
+        PDFJS = await import("./lib/pdfjs/pdf.min.mjs");
+        PDFJS.GlobalWorkerOptions.workerSrc = new URL("./lib/pdfjs/pdf.worker.min.mjs", location.href).href;
+        ROSTER_PDF = await import("./roster-pdf.js");
+      }
+      return PDFJS;
+    }
+
+    async function importFiles(files) {
+      files = [...files].filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
+      if (!files.length) return;
+      say("importMsg", "Lendo os PDFs…");
+      try { await loadPdfjs(); } catch (e) { say("importMsg", "Não foi possível carregar o leitor de PDF: " + e.message, "err"); return; }
+      const parsed = [];
+      for (const f of files) {
+        try { parsed.push({ file: f.name, ...(await ROSTER_PDF.parseRosterPdf(PDFJS, new Uint8Array(await f.arrayBuffer()))) }); }
+        catch (e) { parsed.push({ file: f.name, error: e.message, rows: [], warnings: [] }); }
+      }
+      const periods = [...new Set(parsed.map((p) => p.periodo).filter(Boolean))];
+      if (periods.length > 1) { say("importMsg", `Os PDFs são de semestres diferentes (${periods.join(", ")}). Importe um semestre de cada vez.`, "err"); return; }
+      if (periods[0] && periods[0] !== SEM) {
+        say("importMsg", `Os PDFs são do semestre ${periods[0]}: mudando para ele.`, "warn");
+        await loadSemesters(periods[0]);
+      } else say("importMsg", "");
+      // Merge; a student in two lists keeps the row from the most recent emissão.
+      const emis = (p) => (p.emissao || "").split("/").reverse().join("-");
+      const merged = new Map(), dups = [];
+      for (const p of [...parsed].sort((a, b) => emis(a).localeCompare(emis(b)))) {
+        const source = `${p.file}${p.emissao ? ` (emissão ${p.emissao})` : ""}`;
+        for (const r of p.rows) {
+          if (merged.has(r.matricula)) dups.push(r.matricula);
+          merged.set(r.matricula, { ...r, source });
+        }
+      }
+      PENDING = { parsed, rows: [...merged.values()], dups };
+      renderImport();
+    }
+
+    function renderImport() {
+      const P = PENDING;
+      const cnt = (rows, s) => rows.filter((r) => r.status === s).length;
+      $("fileTable").innerHTML = `<tr><th>Arquivo</th><th>Período</th><th>Turma</th><th>Emissão</th>
+          <th>Ativos</th><th>Cancelados</th><th>Trancados</th><th>Avisos</th></tr>` +
+        P.parsed.map((p) => `<tr><td>${esc(p.file)}</td><td>${esc(p.periodo || "?")}</td><td>${esc(p.turma || "?")}</td>
+          <td>${esc(p.emissao || "—")}</td><td class="num">${cnt(p.rows, "ativo")}</td><td class="num">${cnt(p.rows, "cancelado")}</td>
+          <td class="num">${cnt(p.rows, "trancado")}</td>
+          <td class="${p.error || p.warnings.length ? "warn" : "mini"}">${esc(p.error || p.warnings.join("; ") || "—")}</td></tr>`).join("");
+
+      const cur = new Map(ROSTER.map((r) => [r.matricula, r]));
+      const news = [], changed = [], same = [];
+      for (const r of P.rows) {
+        const c = cur.get(r.matricula);
+        if (!c) { news.push(r); continue; }
+        const ch = [];
+        if (c.nome !== r.nome) ch.push(`nome: ${c.nome} → ${r.nome}`);
+        if (c.turma !== r.turma) ch.push(`turma: ${c.turma || "—"} → ${r.turma}`);
+        if (c.status !== r.status) ch.push(`situação: ${c.status} → ${r.status}${r.obs ? ` (${r.obs})` : ""}`);
+        (ch.length ? changed : same).push({ r, ch });
+      }
+      const turmas = new Set(P.rows.map((r) => r.turma));
+      const imported = new Set(P.rows.map((r) => r.matricula));
+      const gone = ROSTER.filter((r) => turmas.has(r.turma) && !imported.has(r.matricula));
+      const li = (r, extra) => `<li>${esc(r.matricula)} — ${esc(r.nome)} <span class="mini">${esc(r.turma)}${r.status !== "ativo" ? " · " + esc(r.status) : ""}</span>${extra ? `<br><span class="mini">${esc(extra)}</span>` : ""}</li>`;
+      const block = (title, items, open) => items.length
+        ? `<details${open ? " open" : ""}><summary><b>${title}</b></summary><ul>${items.join("")}</ul></details>` : "";
+      $("diffBox").innerHTML =
+        `<div><b>${pl(P.rows.length, "aluno lido", "alunos lidos")}</b> · ${pl(news.length, "novo", "novos")} · ` +
+        `${pl(changed.length, "alterado", "alterados")} · ${pl(same.length, "sem mudança", "sem mudança")}` +
+        (gone.length ? ` · <span class="warn">${gone.length} fora das listas novas</span>` : "") + `</div>` +
+        (P.dups.length ? `<div class="warn" style="margin-top:6px">${pl(P.dups.length, "matrícula aparece", "matrículas aparecem")} em mais de uma lista: vale a lista emitida por último.</div>` : "") +
+        block(`Novos (${news.length})`, news.map((r) => li(r)), news.length <= 30) +
+        block(`Alterados (${changed.length})`, changed.map((x) => li(x.r, x.ch.join(" · "))), true) +
+        block(`Fora das listas novas (${gone.length}) — continuam na turma; mude a situação na tabela se for o caso`, gone.map((r) => li(r)), true);
+      const nothing = !news.length && !changed.length;
+      $("importSave").textContent = nothing ? "Nada a salvar" : `Salvar ${pl(news.length + changed.length, "aluno", "alunos")}`;
+      $("importSave").disabled = nothing || !P.rows.length;
+      $("importBox").classList.remove("hidden");
+    }
+
+    $("importSave").addEventListener("click", async () => {
+      if (!PENDING) return;
+      $("importSave").disabled = true;
+      const cur = new Map(ROSTER.map((r) => [r.matricula, r]));
+      const rows = PENDING.rows.filter((r) => { const c = cur.get(r.matricula);
+        return !c || c.nome !== r.nome || c.turma !== r.turma || c.status !== r.status; });
+      const r = await api({ action: "saveRoster", semester: SEM, rows });
+      if (!r.ok) { say("importMsg", errOf(r), "err"); $("importSave").disabled = false; return; }
+      PENDING = null; $("importBox").classList.add("hidden");
+      await loadSemesters(SEM);
+      say("importMsg", `✓ ${pl(r.data.saved, "aluno salvo", "alunos salvos")}.`, "ok");
+    });
+    $("importCancel").addEventListener("click", () => { PENDING = null; $("importBox").classList.add("hidden"); say("importMsg", ""); });
+    $("pdfIn").addEventListener("change", (e) => { importFiles(e.target.files); e.target.value = ""; });
+    const drop = $("pdfDrop");
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); importFiles(e.dataTransfer.files); });
+
+    // ---------- roster table ----------
+    const turmasOf = () => [...new Set(ROSTER.map((r) => r.turma).filter(Boolean))].sort();
+    function renderRoster() {
+      const ts = turmasOf();
+      const keep = $("rTurma").value;
+      $("rTurma").innerHTML = `<option value="">todas as turmas</option>` + ts.map((t) => `<option>${esc(t)}</option>`).join("");
+      if (ts.includes(keep)) $("rTurma").value = keep;
+      const by = (t, s) => ROSTER.filter((r) => r.turma === t && r.status === s).length;
+      $("rosterCount").textContent = ROSTER.length ? `(${ROSTER.filter((r) => r.status === "ativo").length} ativos de ${ROSTER.length})` : "";
+      $("rosterSummary").innerHTML = ts.map((t) => {
+        const c = by(t, "cancelado"), tr = by(t, "trancado");
+        return `<b>${esc(t)}</b>: ${by(t, "ativo")} ativos${c ? ` · ${c} cancelados` : ""}${tr ? ` · ${tr} trancados` : ""}`;
+      }).join(" &nbsp;|&nbsp; ");
+      renderRosterRows();
+    }
+    function renderRosterRows() {
+      const q = $("rSearch").value.trim().toLowerCase(), t = $("rTurma").value, s = $("rStatus").value;
+      const rows = ROSTER.filter((r) => (!t || r.turma === t) &&
+        (!s || (s === "sem-email" ? !r.email && r.status === "ativo" : r.status === s)) &&
+        (!q || r.nome.toLowerCase().includes(q) || r.matricula.includes(q) || (r.email || "").includes(q)));
+      if (!ROSTER.length) { $("rosterTable").innerHTML = `<tr><td class="mini">Nenhum aluno neste semestre. Importe as listas acima.</td></tr>`; return; }
+      $("rosterTable").innerHTML = `<tr><th>Matrícula</th><th>Nome</th><th>Turma</th><th>Situação</th><th>E-mail</th></tr>` +
+        rows.map((r) => `<tr class="${r.status !== "ativo" ? "left" : ""}" data-m="${esc(r.matricula)}">
+          <td class="num">${esc(r.matricula)}</td><td>${esc(r.nome)}</td><td>${esc(r.turma)}</td>
+          <td><select data-f="status">${Object.keys(STATUS_LABEL).map((k) =>
+              `<option value="${k}"${k === r.status ? " selected" : ""}>${STATUS_LABEL[k]}</option>`).join("")}</select>
+              ${r.obs ? `<div class="mini">${esc(r.obs)}</div>` : ""}</td>
+          <td><input class="em" data-f="email" type="email" value="${esc(r.email || "")}" placeholder="—"></td></tr>`).join("") +
+        (rows.length ? "" : `<tr><td colspan="5" class="mini">Nenhum aluno com esse filtro.</td></tr>`);
+    }
+    ["rSearch", "rTurma", "rStatus"].forEach((id) => $(id).addEventListener("input", renderRosterRows));
+    $("rosterTable").addEventListener("change", async (e) => {
+      const el = e.target, f = el.dataset.f, tr = el.closest("tr");
+      if (!f || !tr) return;
+      const m = tr.dataset.m, row = ROSTER.find((r) => r.matricula === m);
+      const r = await api({ action: "setRosterField", semester: SEM, matricula: m, [f]: el.value.trim() });
+      if (!r.ok) { say("rosterMsg", `${m}: ${errOf(r)}`, "err"); el.value = row[f] || ""; return; }
+      Object.assign(row, r.data.row);
+      say("rosterMsg", `✓ ${m}: ${f === "email" ? "e-mail" : "situação"} salvo.`, "ok");
+      if (f === "status") renderRoster();
+    });
+
+    // ---------- e-mail CSV ----------
+    $("emailIn").addEventListener("change", async (e) => {
+      const f = e.target.files[0]; e.target.value = "";
+      if (!f) return;
+      const pairs = [];
+      for (const line of (await f.text()).split(/\r?\n/)) {
+        const cells = line.split(/[,;\t]/).map((c) => c.trim().replace(/^"|"$/g, ""));
+        const mat = cells.find((c) => /^\d{10}$/.test(c));
+        const em = cells.find((c) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c));
+        if (mat && em) pairs.push({ matricula: mat, email: em });
+      }
+      if (!pairs.length) { say("emailMsg", "Nenhuma linha com matrícula (10 dígitos) e e-mail encontrada.", "err"); return; }
+      const r = await api({ action: "importEmails", semester: SEM, rows: pairs });
+      if (!r.ok) { say("emailMsg", errOf(r), "err"); return; }
+      const d = r.data;
+      say("emailMsg", `✓ ${pl(d.updated, "e-mail salvo", "e-mails salvos")}.` +
+        (d.unknown.length ? `\n${pl(d.unknown.length, "matrícula não está", "matrículas não estão")} na turma: ${d.unknown.join(", ")}` : "") +
+        (d.invalid.length ? `\nE-mail inválido para: ${d.invalid.join(", ")}` : ""), d.unknown.length || d.invalid.length ? "warn" : "ok");
+      await loadSemester(SEM);
+    });
+
+    // =====================================================================
+    //  CALENDÁRIO
+    // =====================================================================
+    const calDirty = () => CAL && JSON.stringify(CAL) !== CAL_SAVED;
+    const iso = (d) => d.toISOString().slice(0, 10);                       // UTC dates throughout
+    const parseIso = (s) => new Date(s + "T00:00:00Z");
+    const SP_DAY = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" });
+    // An activity's day: where most students first answered; until that loads (or with no
+    // answers), the day it was (last) opened.
+    const actDay = (a) => ADAYS?.[a.id]?.days?.[0]?.date || SP_DAY.format(new Date(a.openedAt));
+    async function loadActivityDays() {
+      if (ADAYS) return;
+      $("calSummary").textContent = "Calculando os dias das atividades…";
+      const r = await api({ action: "activityDays" });
+      ADAYS = r.ok ? r.data.days : {};
+      if (!r.ok) say("calMsg", "Dias das atividades: " + errOf(r) + " (usando a data de abertura).", "warn");
+      if (CAL) renderPreview();
+    }
+    const calTurmas = () => [...new Set([...turmasOf(), ...Object.keys(CAL.schedule)])].sort();
+
+    // date -> {turmas:[...], kind: "cls"|"off"|"ext"|null, notes:[...]}
+    function dayInfo(d) {
+      const ds = iso(d), wd = d.getUTCDay();
+      const exc = CAL.exceptions.filter((x) => x.date === ds);
+      const turmas = [], notes = exc.map((x) => (x.turma ? x.turma + ": " : "") + (x.note || (x.kind === "extra" ? "aula extra" : "sem aula")));
+      let off = false, ext = false;
+      for (const t of calTurmas()) {
+        let has = (CAL.schedule[t] || []).includes(wd);
+        for (const x of exc) if (!x.turma || x.turma === t) {
+          if (x.kind === "sem_aula" && has) { has = false; off = true; }
+          if (x.kind === "extra" && !has) { has = true; ext = true; }
+        }
+        if (has) turmas.push(t);
+      }
+      return { turmas, kind: ext ? "ext" : turmas.length ? "cls" : off ? "off" : null, notes };
+    }
+
+    function renderCalendar() {
+      $("calStart").value = CAL.start; $("calEnd").value = CAL.end;
+      const ts = calTurmas();
+      $("schedTable").innerHTML = `<tr><th>Turma</th><th>Dias de aula</th></tr>` + (ts.length ? ts.map((t) =>
+        `<tr><td><b>${esc(t)}</b></td><td><span class="wk">${WD.map((w, i) =>
+          `<label><input type="checkbox" data-t="${esc(t)}" data-d="${i}"${(CAL.schedule[t] || []).includes(i) ? " checked" : ""}>${w}</label>`).join("")}</span></td></tr>`).join("")
+        : `<tr><td colspan="2" class="mini">Importe a turma primeiro (aba Turma) ou adicione uma turma abaixo.</td></tr>`);
+      const tOpts = (sel) => `<option value="">todas</option>` + ts.map((t) => `<option${t === sel ? " selected" : ""}>${esc(t)}</option>`).join("");
+      $("excTable").innerHTML = CAL.exceptions.length
+        ? `<tr><th>Data</th><th>Turma</th><th>Tipo</th><th>Observação</th><th></th></tr>` +
+          CAL.exceptions.map((x, i) => `<tr data-i="${i}">
+            <td><input type="date" data-f="date" value="${esc(x.date)}"></td>
+            <td><select data-f="turma">${tOpts(x.turma)}</select></td>
+            <td><select data-f="kind"><option value="sem_aula"${x.kind === "sem_aula" ? " selected" : ""}>sem aula</option>
+                <option value="extra"${x.kind === "extra" ? " selected" : ""}>aula extra</option></select></td>
+            <td><input data-f="note" value="${esc(x.note || "")}" placeholder="ex.: feriado" style="width:200px"></td>
+            <td><button class="x" data-del="${i}" title="remover">✕</button></td></tr>`).join("")
+        : `<tr><td class="mini">Nenhuma exceção.</td></tr>`;
+      renderPreview();
+    }
+
+    function renderPreview() {
+      $("calDirty").textContent = calDirty() ? "● mudanças não salvas" : "";
+      const box = $("months"), sumEl = $("calSummary");
+      if (!CAL.start || !CAL.end || CAL.end < CAL.start) {
+        box.innerHTML = ""; sumEl.textContent = "Defina o início e o fim para ver a prévia.";
+        $("actTable").innerHTML = ""; return;
+      }
+      const start = parseIso(CAL.start), end = parseIso(CAL.end);
+      const acts = {}; for (const a of ACTS) { const d = actDay(a); (acts[d] = acts[d] || []).push(a); }
+      const count = {}; calTurmas().forEach((t) => count[t] = 0);
+      let html = "";
+      for (let m = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1)); m <= end;
+           m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1))) {
+        const title = m.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
+        let g = WD.map((w) => `<div class="hd">${w[0]}</div>`).join("");
+        for (let i = 0; i < m.getUTCDay(); i++) g += `<div class="day out"></div>`;
+        for (let d = new Date(m); d.getUTCMonth() === m.getUTCMonth(); d = new Date(d.getTime() + 864e5)) {
+          const ds = iso(d), inside = d >= start && d <= end;
+          if (!inside) { g += `<div class="day out"><span class="n">${d.getUTCDate()}</span></div>`; continue; }
+          const inf = dayInfo(d);
+          inf.turmas.forEach((t) => count[t]++);
+          const a = acts[ds] || [];
+          const tip = [...inf.notes, ...(inf.turmas.length ? ["aula: " + inf.turmas.join(", ")] : []), ...a.map((x) => "★ " + x.title)].join("\n");
+          g += `<div class="day ${inf.kind || ""}" title="${esc(tip)}"><span class="n">${d.getUTCDate()}</span>` +
+               (a.length ? `<span class="act">★</span>` : "") +
+               `<span class="tt">${esc(inf.turmas.join(" "))}</span></div>`;
+        }
+        html += `<div class="month"><h4>${esc(title)}</h4><div class="grid">${g}</div></div>`;
+      }
+      box.innerHTML = html;
+      sumEl.innerHTML = Object.keys(count).length
+        ? "Aulas no período: " + Object.entries(count).map(([t, n]) => `<b>${esc(t)}</b> ${n}`).join(" · ")
+        : "Nenhuma turma com dias de aula.";
+      const inRange = ACTS.filter((a) => { const d = actDay(a); return d >= CAL.start && d <= CAL.end; })
+                          .sort((a, b) => actDay(a).localeCompare(actDay(b)) || a.title.localeCompare(b.title));
+      const fmtD = (d) => parseIso(d).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "UTC" });
+      $("actTable").innerHTML = inRange.length
+        ? `<tr><th>Dia</th><th>Atividade</th><th>Alunos nesse dia</th><th>Dia de aula de</th></tr>` + inRange.map((a) => {
+            const d = actDay(a), inf = dayInfo(parseIso(d)), A = ADAYS?.[a.id];
+            const top = A?.days?.[0], opened = SP_DAY.format(new Date(a.openedAt));
+            const who = !ADAYS ? "…" : !top ? `<span class="mini">sem respostas (data de abertura)</span>`
+              : `${top.n} de ${A.students}` + (A.days[1] ? ` <span class="mini">(depois: ${A.days.slice(1).map((x) => `${fmtD(x.date)} ${x.n}`).join(", ")})</span>` : "");
+            return `<tr><td class="num">${fmtD(d)}</td>
+              <td>${esc(a.title)}${opened !== d ? ` <span class="mini">· aberta por último em ${fmtD(opened)}</span>` : ""}</td>
+              <td class="num">${who}</td>
+              <td>${inf.turmas.length ? esc(inf.turmas.join(", ")) : `<span class="warn">⚠ nenhuma turma tem aula nesse dia</span>`}</td></tr>`;
+          }).join("")
+        : `<tr><td class="mini">Nenhuma atividade nesse período.</td></tr>`;
+    }
+
+    $("calStart").addEventListener("change", (e) => { CAL.start = e.target.value; renderPreview(); });
+    $("calEnd").addEventListener("change", (e) => { CAL.end = e.target.value; renderPreview(); });
+    $("schedTable").addEventListener("change", (e) => {
+      const t = e.target.dataset.t, d = +e.target.dataset.d; if (!t) return;
+      const s = new Set(CAL.schedule[t] || []); e.target.checked ? s.add(d) : s.delete(d);
+      CAL.schedule[t] = [...s].sort(); renderPreview();
+    });
+    $("addTurma").addEventListener("click", () => {
+      const t = $("newTurma").value.trim().toUpperCase();
+      if (!/^[A-Z0-9]{1,8}$/.test(t)) { say("calMsg", "Turma: até 8 letras ou números.", "err"); return; }
+      if (!CAL.schedule[t]) CAL.schedule[t] = [];
+      $("newTurma").value = ""; say("calMsg", ""); renderCalendar();
+    });
+    $("addExc").addEventListener("click", () => {
+      CAL.exceptions.push({ date: CAL.start || iso(new Date()), turma: null, kind: "sem_aula", note: "" });
+      renderCalendar();
+    });
+    $("excTable").addEventListener("click", (e) => {
+      const i = e.target.dataset.del; if (i === undefined) return;
+      CAL.exceptions.splice(+i, 1); renderCalendar();
+    });
+    $("excTable").addEventListener("change", (e) => {
+      const tr = e.target.closest("tr[data-i]"), f = e.target.dataset.f; if (!tr || !f) return;
+      const x = CAL.exceptions[+tr.dataset.i];
+      x[f] = f === "turma" ? (e.target.value || null) : e.target.value;
+      renderPreview();
+    });
+    $("excTable").addEventListener("input", (e) => {   // note: keep focus while typing
+      const tr = e.target.closest("tr[data-i]"); if (!tr || e.target.dataset.f !== "note") return;
+      CAL.exceptions[+tr.dataset.i].note = e.target.value; $("calDirty").textContent = calDirty() ? "● mudanças não salvas" : "";
+    });
+    $("calSave").addEventListener("click", async () => {
+      $("calSave").disabled = true;
+      const r = await api({ action: "saveCalendar", semester: SEM, start: CAL.start, end: CAL.end,
+                            schedule: CAL.schedule, exceptions: CAL.exceptions });
+      $("calSave").disabled = false;
+      if (!r.ok) { say("calMsg", errOf(r), "err"); return; }
+      CAL.exceptions.sort((a, b) => a.date.localeCompare(b.date));
+      CAL_SAVED = JSON.stringify(CAL);
+      say("calMsg", "✓ Calendário salvo.", "ok"); renderCalendar();
+    });
+    window.addEventListener("beforeunload", (e) => { if (calDirty()) { e.preventDefault(); e.returnValue = ""; } });
+
+    // ---------- start ----------
+    async function init() {
+      captureHash();
+      $("googleBtn").addEventListener("click", signInGoogle);
+      $("logoutBtn").addEventListener("click", signOut);
+      if (!(await getValidToken())) return;
+      const r = await api({ action: "whoami" });
+      if (!r.ok) {
+        if (r.status === 403) clearSession();
+        say("msg", errOf(r), "err"); return;
+      }
+      $("loggedOut").classList.add("hidden"); $("loggedIn").classList.remove("hidden");
+      $("whoEmail").textContent = r.data.email;
+      let t = "turma"; try { t = sessionStorage.getItem("ilc-preparo-tab") || t; } catch {}
+      showTab(t);
+      await loadSemesters();
+    }
+    init();
+  })();
+  </script>
+</body>
+</html>

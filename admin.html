@@ -84,6 +84,7 @@
         <a class="navbtn" href="./correcao.html">📝 Correção das provas e atividades</a>
         <a class="navbtn" href="#relatCard" id="relatLink">📄 Relatórios dos alunos</a>
         <a class="navbtn" href="#notasCard" id="notasLink" style="display:none">📊 Notas</a>
+        <a class="navbtn" href="./preparo.html" id="prepLink" style="display:none">🗂 Preparação do semestre</a>
         <a class="navbtn" href="./" target="_blank" rel="noopener">Página dos alunos ↗</a>
       </div>
       <div class="row">
@@ -463,6 +464,7 @@
       $("relatCard").classList.toggle("hidden", busy || !ROLE);
       $("notasCard").classList.toggle("hidden", busy || ROLE !== "teacher");
       $("notasLink").style.display = ROLE === "teacher" ? "" : "none";
+      $("prepLink").style.display = ROLE === "teacher" ? "" : "none";
     }
     const panelWatch = new MutationObserver(syncRelat);
     for (const id of PANELS) panelWatch.observe($(id), { attributes: true, attributeFilter: ["class"] });
