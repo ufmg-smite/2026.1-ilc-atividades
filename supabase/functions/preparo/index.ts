@@ -105,6 +105,97 @@ async function rateHit(bucket: string): Promise<void> {
            { method: "DELETE", headers: { Prefer: "return=minimal" } });
 }
 
+
+// ---------- storage (private bucket shared with the quiz and correction pages) ----------
+const BUCKET = "answers";
+function storage(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`${SUPA_URL}/storage/v1/${path}`, {
+    ...init,
+    headers: { apikey: SERVICE, Authorization: `Bearer ${SERVICE}`, ...(init.headers || {}) },
+  });
+}
+async function signPaths(paths: string[], expiresIn = 900): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < paths.length; i += 500) {
+    const res = await storage(`object/sign/${BUCKET}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expiresIn, paths: paths.slice(i, i + 500) }),
+    });
+    if (!res.ok) continue;
+    for (const x of await res.json()) {
+      const u = x.signedURL || x.signedUrl;
+      if (u) out[x.path] = `${SUPA_URL}/storage/v1${u}`;
+    }
+  }
+  return out;
+}
+function b64(s: unknown): Uint8Array | null {
+  if (typeof s !== "string") return null;
+  try { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); } catch { return null; }
+}
+
+// ---------- exams ----------
+const RUN_RE = /^[a-z0-9-]{1,60}$/;
+const KEY_RE = /^[0-9a-f]{16}-\d{1,4}$/;
+const BOOKLET_RE = /^(m-)?[0-9a-f]{16}-\d{1,4}$/;
+const QID_RE = /^[A-Za-z0-9_-]{1,20}$/;
+const pagePath = (run: string, key: string) => `correcao/${run}/scans/${key}.webp`;
+const headPath = (run: string, key: string) => `correcao/${run}/heads/${key}.webp`;
+const titleCase = (s: string) => String(s || "").toLowerCase().replace(/(^|\s)(\p{L})/gu, (_m, a, b) => a + b.toUpperCase());
+
+// The automatic grouping (computed in the browser) + the teacher's manual placements.
+// booklet id = key of the page in the lowest position (stable when pages are added later).
+function finalBooklets(layout: any) {
+  const g = layout.grouping || { booklets: [], loose: [], blank: [] };
+  const ov: Record<string, any> = layout.overrides || {};
+  const N = layout.n_pages;
+  const touched = new Set(Object.keys(ov));
+  const booklets: any[] = [];
+  const byId = new Map<string, any>();
+  for (const b of g.booklets || []) {
+    const poss = Object.keys(b.pages).map(Number).sort((x, y) => x - y);
+    const id = b.pages[poss[0]];
+    const nb = { id, pages: {} as Record<string, string>, flips: b.flips || {}, inferred: b.inferred || [],
+                 extras: [] as any[] };
+    for (const [pos, key] of Object.entries(b.pages)) if (!touched.has(key as string)) nb.pages[pos] = key as string;
+    for (const key of b.extras || []) if (!touched.has(key)) nb.extras.push({ key, question: null });
+    booklets.push(nb); byId.set(id, nb);
+  }
+  const loose: string[] = (g.loose || []).filter((k: string) => !touched.has(k));
+  const blank: string[] = (g.blank || []).filter((k: string) => !touched.has(k));
+  const discarded: string[] = [];
+  for (const [key, o] of Object.entries(ov)) {
+    if (o.as === "discard") { discarded.push(key); continue; }
+    let b = byId.get(o.booklet);
+    if (!b && String(o.booklet).startsWith("m-")) {
+      b = { id: o.booklet, pages: {}, flips: {}, inferred: [], extras: [], manual: true };
+      booklets.push(b); byId.set(o.booklet, b);
+    }
+    if (!b) { loose.push(key); continue; }
+    if (o.as === "page") {
+      const prev = b.pages[String(o.pos)];
+      if (prev && prev !== key) loose.push(prev);
+      b.pages[String(o.pos)] = key;
+    } else if (o.as === "extra") b.extras.push({ key, question: o.question ?? null });
+  }
+  const out = booklets.filter((b) => Object.keys(b.pages).length || b.extras.length);
+  for (const b of out) {
+    b.missing = [];
+    for (let k = 1; k <= N; k++) if (!b.pages[String(k)]) b.missing.push(k);
+  }
+  return { booklets: out, loose, blank, discarded };
+}
+
+async function getLayout(runId: string) {
+  return (await rows(`exam_layouts?run_id=eq.${enc(runId)}&select=*`))[0] || null;
+}
+async function patchLayout(runId: string, body: any, who: string) {
+  return db(`exam_layouts?run_id=eq.${enc(runId)}`, {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ ...body, updated_at: new Date().toISOString(), updated_by: who }),
+  });
+}
+
 // ---------- validation ----------
 const SEMESTER_RE = /^\d{4}\/[12]$/;               // "2026/2", as printed on the lists
 const MATR_RE = /^\d{6,12}$/;
@@ -281,6 +372,314 @@ Deno.serve(async (req) => {
         if (res.ok) updated++;
       }
       return json({ ok: true, updated, unknown, invalid }, 200);
+    }
+
+
+    // ================= exams (phase 1) =================
+    if (action === "listExams") {
+      const ls = await rows(`exam_layouts?select=run_id,semester,n_pages,released_at,updated_at&order=updated_at.desc`);
+      const runs = ls.length ? await rows(
+        `correction_runs?id=in.(${ls.map((l) => `"${l.run_id}"`).join(",")})&select=id,title,available,created_at`) : [];
+      const t = new Map(runs.map((r: any) => [r.id, r]));
+      return json({ ok: true, exams: ls.map((l: any) => ({ ...l, title: t.get(l.run_id)?.title || l.run_id,
+        available: t.get(l.run_id)?.available !== false })) }, 200);
+    }
+
+    if (action === "saveExam") {
+      const runId = String(p.runId || "");
+      if (!RUN_RE.test(runId)) return json({ error: "ID inválido (letras minúsculas, números e hífens)" }, 400);
+      const title = clean(p.title, 200);
+      if (!title) return json({ error: "Título obrigatório" }, 400);
+      const nPages = Number(p.nPages);
+      if (!Number.isInteger(nPages) || nPages < 1 || nPages > 40) return json({ error: "Número de páginas inválido" }, 400);
+      const pageMap = Array.isArray(p.pageMap) ? p.pageMap.map((q: any) => (q ? String(q) : null)) : [];
+      if (pageMap.length !== nPages || pageMap.some((q: any) => q !== null && !QID_RE.test(q))) {
+        return json({ error: "Mapa página → questão inválido" }, 400);
+      }
+      const qs = Array.isArray(p.questions) ? p.questions : [];
+      const used = [...new Set(pageMap.filter(Boolean))];
+      if (!used.length) return json({ error: "Nenhuma página a corrigir" }, 400);
+      const prompts = new Map<string, string>(qs.map((q: any) => [String(q.id), clean(q.prompt, 500)]));
+      const existing = (await rows(`correction_runs?id=eq.${enc(runId)}&select=*`))[0];
+      const layout = await getLayout(runId);
+      if (existing && !layout) return json({ error: "Esse ID já é usado por outra correção." }, 409);
+      if (layout?.released_at && JSON.stringify(layout.page_map) !== JSON.stringify(pageMap)) {
+        return json({ error: "Prova já disponibilizada: o mapa de páginas não pode mudar." }, 409);
+      }
+      const regions = p.regions && typeof p.regions === "object" ? p.regions : null;
+      const eligible = Array.isArray(p.eligible) && p.eligible.length
+        ? [...new Set(p.eligible.map((m: any) => String(m).replace(/\D/g, "")).filter((m: string) => MATR_RE.test(m)))] : null;
+      if (!existing) {
+        const r = await db(`correction_runs`, { method: "POST", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ id: runId, title, source: null, created_by: who.email, available: false }) });
+        if (!r.ok) return json({ error: "Falha ao criar a correção", detail: (await r.text()).slice(0, 200) }, 500);
+      } else {
+        await db(`correction_runs?id=eq.${enc(runId)}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ title }) });
+      }
+      const qrows = (used as string[]).map((q, i) => ({ run_id: runId, question_id: q, position: i,
+        prompt: prompts.get(q) || `${q} — p. ${pageMap.map((x: any, k: number) => x === q ? k + 1 : null).filter(Boolean).join(", ")}` }));
+      const rq = await db(`correction_questions?on_conflict=run_id,question_id`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(qrows) });
+      if (!rq.ok) return json({ error: "Falha ao salvar as questões", detail: (await rq.text()).slice(0, 200) }, 500);
+      const body = { run_id: runId, semester: SEMESTER_RE.test(String(p.semester || "")) ? p.semester : "",
+        n_pages: nPages, page_map: pageMap, regions, boxes: Math.max(0, Number(p.boxes) || 0), eligible,
+        shadow: p.shadow !== false, updated_at: new Date().toISOString(), updated_by: who.email };
+      const rl = await db(`exam_layouts?on_conflict=run_id`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(body) });
+      if (!rl.ok) return json({ error: "Falha ao salvar a prova", detail: (await rl.text()).slice(0, 200) }, 500);
+      // shadow mode toggled: undecided identities follow it (human decisions are kept)
+      if (layout && layout.shadow !== body.shadow) {
+        const und = await rowsAll(`exam_identity?run_id=eq.${enc(runId)}&status=neq.confirmed&select=booklet_id,matricula,proposal&order=booklet_id`);
+        for (const x of und) {
+          const st = x.matricula && x.proposal && !x.proposal.ambiguous && !body.shadow ? "auto" : "pending";
+          await db(`exam_identity?run_id=eq.${enc(runId)}&booklet_id=eq.${enc(x.booklet_id)}`, {
+            method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: st }) });
+        }
+      }
+      return json({ ok: true }, 200);
+    }
+
+    // Files go through here (service key), at deterministic paths; re-sending overwrites.
+    if (action === "uploadFile") {
+      const runId = String(p.runId || ""), kind = String(p.kind || ""), key = String(p.key || "");
+      if (!RUN_RE.test(runId) || !(await getLayout(runId))) return json({ error: "Prova não encontrada" }, 404);
+      const bytes = b64(p.dataBase64);
+      if (!bytes) return json({ error: "Arquivo inválido" }, 400);
+      let path = "", type = "image/webp";
+      if (kind === "model") {
+        if (bytes.length > 15_000_000) return json({ error: "PDF muito grande (máx. 15 MB)" }, 413);
+        path = `correcao/${runId}/modelo.pdf`; type = "application/pdf";
+      } else if (kind === "page" || kind === "head") {
+        if (!KEY_RE.test(key)) return json({ error: "Página inválida" }, 400);
+        if (bytes.length > 1_500_000) return json({ error: "Imagem muito grande" }, 413);
+        path = kind === "page" ? pagePath(runId, key) : headPath(runId, key);
+      } else return json({ error: "Tipo inválido" }, 400);
+      const up = await storage(`object/${BUCKET}/${path}`, {
+        method: "POST", headers: { "Content-Type": type, "x-upsert": "true" }, body: bytes });
+      if (!up.ok) return json({ error: "Falha ao enviar", detail: (await up.text()).slice(0, 200) }, 500);
+      if (kind === "model") await patchLayout(runId, { model_path: path }, who.email);
+      return json({ ok: true, path }, 200);
+    }
+
+    if (action === "saveScanPages") {
+      const runId = String(p.runId || "");
+      if (!RUN_RE.test(runId) || !(await getLayout(runId))) return json({ error: "Prova não encontrada" }, 404);
+      const list = Array.isArray(p.pages) ? p.pages : [];
+      if (!list.length || list.length > 100) return json({ error: "Lote inválido" }, 400);
+      const body = [];
+      for (const x of list) {
+        const key = String(x.key || "");
+        if (!KEY_RE.test(key)) return json({ error: "Página inválida" }, 400);
+        body.push({ run_id: runId, key, file_name: clean(x.file_name, 200), page_no: Number(x.page_no) || 0,
+          seq: Number(x.seq) || 0, scores: Array.isArray(x.scores) ? x.scores : null, ink: Number(x.ink) || 0,
+          rotated: !!x.rotated, image_path: x.image ? pagePath(runId, key) : null,
+          head_path: x.head ? headPath(runId, key) : null, digits: Array.isArray(x.digits) ? x.digits : null });
+      }
+      const r = await db(`scan_pages?on_conflict=run_id,key`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(body) });
+      if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
+      return json({ ok: true, saved: body.length }, 200);
+    }
+
+    // The stored image was turned 180° by the page (after a re-upload of the same path).
+    if (action === "setRotated") {
+      const runId = String(p.runId || ""), key = String(p.key || "");
+      if (!RUN_RE.test(runId) || !KEY_RE.test(key)) return json({ error: "Página inválida" }, 400);
+      const r = await db(`scan_pages?run_id=eq.${enc(runId)}&key=eq.${enc(key)}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ rotated: !!p.rotated }) });
+      if (!r.ok) return json({ error: "Falha ao salvar" }, 500);
+      return json({ ok: true }, 200);
+    }
+
+    if (action === "getExam") {
+      const runId = String(p.runId || "");
+      const layout = RUN_RE.test(runId) ? await getLayout(runId) : null;
+      if (!layout) return json({ error: "Prova não encontrada" }, 404);
+      const [run, qs, pages, ids, crit] = await Promise.all([
+        rows(`correction_runs?id=eq.${enc(runId)}&select=*`),
+        rows(`correction_questions?run_id=eq.${enc(runId)}&select=question_id,prompt,position&order=position`),
+        rowsAll(`scan_pages?run_id=eq.${enc(runId)}&select=key,file_name,page_no,seq,scores,ink,rotated,image_path,head_path,digits&order=seq,key`),
+        rowsAll(`exam_identity?run_id=eq.${enc(runId)}&select=*&order=booklet_id`),
+        rows(`correction_criteria?run_id=eq.${enc(runId)}&active=eq.true&select=question_id`),
+      ]);
+      const roster = layout.semester
+        ? await rowsAll(`roster?semester=eq.${enc(layout.semester)}&select=matricula,nome,turma,status,email&order=nome`) : [];
+      const model = layout.model_path ? (await signPaths([layout.model_path], 3600))[layout.model_path] || null : null;
+      return json({ ok: true, layout, run: run[0] || null, questions: qs, pages, identities: ids, roster, modelUrl: model,
+        final: finalBooklets(layout), rubricQuestions: [...new Set(crit.map((c: any) => c.question_id))] }, 200);
+    }
+
+    if (action === "signPaths") {
+      const runId = String(p.runId || "");
+      const paths = (Array.isArray(p.paths) ? p.paths : []).map(String)
+        .filter((x: string) => x.startsWith(`correcao/${runId}/`)).slice(0, 1000);
+      if (!RUN_RE.test(runId)) return json({ error: "Prova inválida" }, 400);
+      return json({ ok: true, urls: await signPaths(paths) }, 200);
+    }
+
+    // The automatic grouping + identity proposals, recomputed in the browser after each
+    // upload. Human decisions (status confirmed) are never overwritten.
+    if (action === "saveGrouping") {
+      const runId = String(p.runId || "");
+      const layout = RUN_RE.test(runId) ? await getLayout(runId) : null;
+      if (!layout) return json({ error: "Prova não encontrada" }, 404);
+      const g = p.grouping || {};
+      if (!Array.isArray(g.booklets) || g.booklets.length > 3000) return json({ error: "Agrupamento inválido" }, 400);
+      const grouping = { booklets: g.booklets, loose: g.loose || [], blank: g.blank || [], at: new Date().toISOString() };
+      const r = await patchLayout(runId, { grouping }, who.email);
+      if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
+      const props: Record<string, any> = p.proposals || {};
+      const cur = new Map((await rowsAll(`exam_identity?run_id=eq.${enc(runId)}&select=booklet_id,status&order=booklet_id`))
+        .map((x: any) => [x.booklet_id, x.status]));
+      const body: any[] = [];
+      for (const b of finalBooklets({ ...layout, grouping }).booklets) {
+        const pr = props[b.id] || null;
+        if (cur.get(b.id) === "confirmed") {
+          if (pr) await db(`exam_identity?run_id=eq.${enc(runId)}&booklet_id=eq.${enc(b.id)}`, {
+            method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ proposal: pr }) });
+          continue;
+        }
+        const mat = pr && MATR_RE.test(String(pr.matricula || "")) ? pr.matricula : null;
+        body.push({ run_id: runId, booklet_id: b.id, matricula: mat, proposal: pr,
+          status: mat && !pr.ambiguous && !layout.shadow ? "auto" : "pending" });
+      }
+      for (let i = 0; i < body.length; i += 500) {
+        const ri = await db(`exam_identity?on_conflict=run_id,booklet_id`, {
+          method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify(body.slice(i, i + 500)) });
+        if (!ri.ok) return json({ error: "Falha ao salvar identidades", detail: (await ri.text()).slice(0, 200) }, 500);
+      }
+      return json({ ok: true, final: finalBooklets({ ...layout, grouping }) }, 200);
+    }
+
+    // A manual placement of one scanned page (before the release).
+    if (action === "setOverride") {
+      const runId = String(p.runId || ""), key = String(p.key || "");
+      const layout = RUN_RE.test(runId) ? await getLayout(runId) : null;
+      if (!layout) return json({ error: "Prova não encontrada" }, 404);
+      if (layout.released_at) return json({ error: "Prova já disponibilizada: troque páginas na correção." }, 409);
+      if (!KEY_RE.test(key)) return json({ error: "Página inválida" }, 400);
+      const ov = { ...(layout.overrides || {}) };
+      const o = p.override;
+      if (o === null) delete ov[key];
+      else if (o?.as === "discard") ov[key] = { as: "discard" };
+      else if (o?.as === "page" && BOOKLET_RE.test(String(o.booklet)) && Number.isInteger(o.pos) && o.pos >= 1 && o.pos <= layout.n_pages) {
+        ov[key] = { as: "page", booklet: o.booklet, pos: o.pos };
+      } else if (o?.as === "extra" && BOOKLET_RE.test(String(o.booklet)) && (o.question === null || QID_RE.test(String(o.question)))) {
+        ov[key] = { as: "extra", booklet: o.booklet, question: o.question };
+      } else return json({ error: "Posição inválida" }, 400);
+      const r = await patchLayout(runId, { overrides: ov }, who.email);
+      if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
+      return json({ ok: true, final: finalBooklets({ ...layout, overrides: ov }) }, 200);
+    }
+
+    // A person decides who a booklet belongs to (null = undo). After the release the
+    // booklet's answers move with it (grades follow the booklet).
+    if (action === "setIdentity") {
+      const runId = String(p.runId || ""), bid = String(p.bookletId || "");
+      const layout = RUN_RE.test(runId) ? await getLayout(runId) : null;
+      if (!layout) return json({ error: "Prova não encontrada" }, 404);
+      if (!BOOKLET_RE.test(bid)) return json({ error: "Caderno inválido" }, 400);
+      const mat = p.matricula === null ? null : String(p.matricula || "");
+      let st: any = null;
+      if (mat !== null) {
+        st = (await rows(`roster?semester=eq.${enc(layout.semester)}&matricula=eq.${enc(mat)}&select=matricula,nome,email`))[0];
+        if (!st) return json({ error: "Matrícula fora da turma do semestre" }, 400);
+      }
+      const cur = (await rows(`exam_identity?run_id=eq.${enc(runId)}&booklet_id=eq.${enc(bid)}&select=*`))[0];
+      const old = cur?.matricula || null;
+      if (layout.released_at && mat && mat !== old) {
+        const taken = await rows(`correction_items?run_id=eq.${enc(runId)}&student_key=eq.${enc(mat)}&select=id&limit=1`);
+        if (taken.length) return json({ error: "Esse aluno já tem outro caderno nesta prova." }, 409);
+      }
+      const r = await db(`exam_identity?on_conflict=run_id,booklet_id`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ run_id: runId, booklet_id: bid, matricula: mat, status: mat ? "confirmed" : "pending",
+          decided_by: who.email, decided_at: new Date().toISOString() }) });
+      if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
+      if (old !== mat) {
+        await db(`exam_identity_log`, { method: "POST", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ run_id: runId, booklet_id: bid, old_matricula: old, new_matricula: mat, by_email: who.email }) });
+      }
+      if (layout.released_at && old && mat && old !== mat) {
+        const email = st.email || (await rows(`student_emails?matricula=eq.${enc(mat)}&select=email&limit=1`))[0]?.email || "";
+        await db(`correction_items?run_id=eq.${enc(runId)}&student_key=eq.${enc(old)}`, {
+          method: "PATCH", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ student_key: mat, student_name: titleCase(st.nome), student_email: email }) });
+        await db(`report_students?run_id=eq.${enc(runId)}&matricula=eq.${enc(old)}`, {
+          method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ matricula: mat, student_key: mat }) });
+      }
+      return json({ ok: true }, 200);
+    }
+
+    // "Disponibilizar na correção": checks, then one item per (booklet, question) with its
+    // page images, the matrícula links for the reports, and the run becomes visible.
+    if (action === "release") {
+      const runId = String(p.runId || "");
+      const layout = RUN_RE.test(runId) ? await getLayout(runId) : null;
+      if (!layout) return json({ error: "Prova não encontrada" }, 404);
+      const fin = finalBooklets(layout);
+      const [pages, ids, crit] = await Promise.all([
+        rowsAll(`scan_pages?run_id=eq.${enc(runId)}&select=key,image_path&order=key`),
+        rowsAll(`exam_identity?run_id=eq.${enc(runId)}&select=booklet_id,matricula,status&order=booklet_id`),
+        rows(`correction_criteria?run_id=eq.${enc(runId)}&active=eq.true&select=question_id`),
+      ]);
+      const img = new Map(pages.map((x: any) => [x.key, x.image_path]));
+      const idOf = new Map(ids.map((x: any) => [x.booklet_id, x]));
+      const roster = new Map((await rowsAll(`roster?semester=eq.${enc(layout.semester)}&select=matricula,nome,email&order=matricula`))
+        .map((r: any) => [r.matricula, r]));
+      const questions = [...new Set((layout.page_map as any[]).filter(Boolean))] as string[];
+      const withRubric = new Set(crit.map((c: any) => c.question_id));
+      const problems: string[] = [];
+      if (!fin.booklets.length) problems.push("nenhum caderno");
+      if (fin.loose.length) problems.push(`${fin.loose.length} folha(s) solta(s) sem caderno`);
+      const seen = new Map<string, string>();
+      for (const b of fin.booklets) {
+        const id = idOf.get(b.id);
+        if (!id?.matricula || !(id.status === "confirmed" || (id.status === "auto" && !layout.shadow))) {
+          problems.push("identidade a confirmar"); continue;
+        }
+        if (seen.has(id.matricula)) problems.push(`aluno ${id.matricula} em dois cadernos`);
+        seen.set(id.matricula, b.id);
+        if (b.extras.some((e: any) => !e.question)) problems.push("folha extra sem questão");
+        for (const k of [...Object.values(b.pages), ...b.extras.map((e: any) => e.key)]) {
+          if (!img.get(k as string)) problems.push("página ainda não enviada");
+        }
+      }
+      for (const q of questions) if (!withRubric.has(q)) problems.push(`questão ${q} sem barema`);
+      const uniq = [...new Set(problems)];
+      if (uniq.length) return json({ error: "Ainda não dá para disponibilizar", problems: uniq }, 409);
+
+      const emails = new Map<string, string>();
+      for (const e of await rowsAll(`student_emails?select=email,matricula&order=email`)) if (!emails.has(e.matricula)) emails.set(e.matricula, e.email);
+      const items: any[] = [], links: any[] = [];
+      for (const b of fin.booklets) {
+        const mat = idOf.get(b.id).matricula, st = roster.get(mat) || { nome: mat, email: "" };
+        links.push({ run_id: runId, matricula: mat, student_key: mat });
+        for (const q of questions) {
+          const keys: string[] = [];
+          (layout.page_map as any[]).forEach((x, i) => { if (x === q && b.pages[String(i + 1)]) keys.push(b.pages[String(i + 1)]); });
+          for (const e of b.extras) if (e.question === q) keys.push(e.key);
+          items.push({ run_id: runId, question_id: q, student_key: mat, student_name: titleCase(st.nome),
+            student_email: (st.email || emails.get(mat) || "").toLowerCase(), image_paths: keys.map((k) => img.get(k)) });
+        }
+      }
+      // typed_answer / transcription are left out: new items get the defaults, existing
+      // ones (a second release after late scans) keep their transcription.
+      for (let i = 0; i < items.length; i += 300) {
+        const r = await db(`correction_items?on_conflict=run_id,question_id,student_key`, {
+          method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify(items.slice(i, i + 300)) });
+        if (!r.ok) return json({ error: "Falha ao criar os itens", detail: (await r.text()).slice(0, 200) }, 500);
+      }
+      const rl = await db(`report_students?on_conflict=run_id,matricula`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(links) });
+      if (!rl.ok) return json({ error: "Falha ao vincular as matrículas", detail: (await rl.text()).slice(0, 200) }, 500);
+      await db(`correction_runs?id=eq.${enc(runId)}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ available: true }) });
+      await patchLayout(runId, { released_at: new Date().toISOString(), released_by: who.email }, who.email);
+      return json({ ok: true, items: items.length, booklets: fin.booklets.length }, 200);
     }
 
     return json({ error: "Ação desconhecida" }, 400);

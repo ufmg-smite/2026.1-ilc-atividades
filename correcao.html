@@ -1635,7 +1635,7 @@
     const runs = (rs.data && rs.data.runs) || [];
     window.__runs = runs;
     $("runSel").innerHTML = runs.map((x) =>
-      `<option value="${escapeHtml(x.id)}">${escapeHtml(x.title)}</option>`).join("");
+      `<option value="${escapeHtml(x.id)}">${escapeHtml(x.title)}${x.available === false ? " — não disponibilizada (só docentes)" : ""}</option>`).join("");
     if (runs.length) { $("runSel").value = runs[0].id; await onRunChange(); }
     else say("Nenhuma correção criada. Importe uma atividade pelo pipeline ou pelo painel.");
   })();

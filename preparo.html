@@ -46,6 +46,37 @@
     .diff { background:#fafafa; border:1px solid #e0e0e0; border-radius:8px; padding:12px; margin-top:12px; }
     .diff details { margin-top:6px; font-size:14px; } .diff summary { cursor:pointer; }
     .diff ul { margin:4px 0 0; padding-left:20px; font-size:13px; }
+    /* provas */
+    .pager { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .thumbs { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+    .thumb { width:120px; text-align:center; font-size:12px; color:#5f6368; }
+    .thumb canvas, .thumb img { width:120px; border:1px solid #dadce0; border-radius:4px; background:#fff; display:block; }
+    .thumb input { width:110px; margin-top:4px; padding:3px 5px; font-size:13px; }
+    .regwrap { position:relative; display:inline-block; margin-top:8px; user-select:none; max-width:100%; }
+    .regwrap canvas { display:block; max-width:100%; border:1px solid #dadce0; cursor:crosshair; }
+    .reg { position:absolute; border:2px solid; pointer-events:none; }
+    .reg.m { border-color:#1a73e8; background:rgba(26,115,232,.08); } .reg.n { border-color:#188038; background:rgba(24,128,56,.08); }
+    .reg.b { border:1px solid #d93025; background:none; }
+    .bar { height:8px; background:#e8eaed; border-radius:4px; overflow:hidden; margin-top:8px; }
+    .bar > div { height:100%; background:#1a73e8; width:0; transition:width .2s; }
+    .chk li { margin:3px 0; } .chk .y::marker { content:"✓  "; color:#188038; } .chk .n::marker { content:"✗  "; color:#d93025; } .chk .w::marker { content:"!  "; color:#b06000; }
+    .idcard { display:grid; grid-template-columns: minmax(0, 1fr) 320px; gap:16px; margin-top:10px; }
+    @media (max-width: 760px) { .idcard { grid-template-columns: 1fr; } }
+    .idcard img.head { width:100%; border:1px solid #dadce0; border-radius:6px; background:#fff; }
+    .cand { display:block; width:100%; text-align:left; background:#fff; color:#202124; border:1px solid #dadce0; margin:4px 0; padding:7px 10px; }
+    .cand.sel { border-color:#1a73e8; background:#e8f0fe; }
+    .cand .k { display:inline-block; width:18px; color:#5f6368; font-weight:600; }
+    .dig { font-family:ui-monospace, Menlo, Consolas, monospace; letter-spacing:2px; }
+    .dig .x { color:#d93025; font-weight:700; }
+    .bkrow { cursor:pointer; } .bkrow:hover td { background:#f8f9fa; }
+    .sq { display:inline-block; width:12px; height:12px; border-radius:2px; margin-right:2px; background:#ceead6; vertical-align:-1px; }
+    .sq.miss { background:#f6aea9; } .sq.inf { background:#fde293; } .sq.ext { background:#d2e3fc; }
+    .pgcard { width:170px; font-size:12px; } .pgcard img { width:170px; border:1px solid #dadce0; border-radius:4px; background:#fff; cursor:zoom-in; }
+    .pgcard select { width:170px; font-size:12px; padding:3px; margin-top:3px; }
+    .zoom { position:fixed; inset:0; background:rgba(0,0,0,.75); display:flex; align-items:center; justify-content:center; z-index:50; cursor:zoom-out; }
+    .zoom img { max-width:96vw; max-height:96vh; background:#fff; }
+    .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:#5f6368; }
+    .legend span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:2px; background:var(--c); margin-right:5px; vertical-align:-1px; }
   </style>
 </head>
 <body>
@@ -73,7 +104,7 @@
       </div>
       <div class="tabs" id="tabs">
         <button class="tab" data-tab="turma">Turma</button>
-        <button class="tab soon" disabled title="em breve">Provas</button>
+        <button class="tab" data-tab="provas">Provas</button>
         <button class="tab soon" disabled title="em breve">Presença</button>
         <button class="tab soon" disabled title="em breve">Gabaritos e relatórios</button>
         <button class="tab soon" disabled title="em breve">Notas e arquivo</button>
@@ -81,6 +112,9 @@
     </div>
     <div id="msg" class="msg"></div>
   </div>
+
+  <!-- ===================== Provas ===================== -->
+  <div id="pane-provas" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
 
   <!-- ===================== Turma ===================== -->
   <div id="pane-turma" class="hidden">
@@ -202,9 +236,11 @@
 
     // ---------- tabs ----------
     function showTab(t) {
-      if (!["turma"].includes(t)) t = "turma";
+      if (!["turma", "provas"].includes(t)) t = "turma";
       document.querySelectorAll(".tab[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
       $("pane-turma").classList.toggle("hidden", t !== "turma");
+      $("pane-provas").classList.toggle("hidden", t !== "provas");
+      if (t === "provas") loadProvas();
       try { sessionStorage.setItem("ilc-preparo-tab", t); } catch {}
     }
     document.querySelectorAll(".tab[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -238,6 +274,7 @@
       say("msg", "");
       ROSTER = r.data.roster || [];
       renderRoster();
+      if (PROVAS && !$("pane-provas").classList.contains("hidden")) PROVAS.show();
     }
 
     // =====================================================================
@@ -405,6 +442,18 @@
         (d.invalid.length ? `\nE-mail inválido para: ${d.invalid.join(", ")}` : ""), d.unknown.length || d.invalid.length ? "warn" : "ok");
       await loadSemester(SEM);
     });
+
+    // ---------- Provas tab (preparo-provas.js, loaded on first use) ----------
+    let PROVAS = null;
+    async function loadProvas() {
+      try {
+        if (!PROVAS) {
+          PROVAS = await import("./preparo-provas.js");
+          PROVAS.init({ api, errOf, esc, pl, say, $, sem: () => SEM, roster: () => ROSTER, root: $("pane-provas") });
+        }
+        PROVAS.show();
+      } catch (e) { $("pane-provas").innerHTML = `<div class="card err">Falha ao carregar a aba Provas: ${esc(e.message)}</div>`; }
+    }
 
     // ---------- start ----------
     async function init() {

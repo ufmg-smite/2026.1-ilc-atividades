@@ -35,9 +35,11 @@ the last version counts.
 | `correcao.html` | Grading page — review one question across all students, keyboard-driven |
 | `supabase/correction.sql` | Schema for the correction app (`correction_*` tables) |
 | `supabase/functions/correction/` | Edge Function serving the grading queue and the audit log |
-| `preparo.html` | Semester preparation (teachers only): class roster from the official PDFs (read in the browser with `lib/pdfjs`); more tabs to come |
+| `preparo.html` | Semester preparation (teachers only): class roster from the official PDFs (read in the browser with `lib/pdfjs`); exams tab (`preparo-provas.js`) |
+| `exam-engine.js`, `exam-worker.js` | Scanned exams, in the browser: page identification against the clean PDF (OpenCV ORB + homography, `lib/opencv`), booklet grouping (sequence decoding), matrícula boxes read with `lib/digits` and matched to the roster (one-to-one assignment); enhanced WebP pages |
+| `lib/digits/`, `pipeline/train_digits.py` | Tiny handwritten-digit classifier (MLP, int8 weights, trained on MNIST only) and its training script |
 | `roster-pdf.js` | Parser of the official "Lista para Assinaturas" PDFs (pdf.js text layer) |
-| `supabase/preparo.sql`, `supabase/functions/preparo/` | `roster` table and its teacher-only Edge Function |
+| `supabase/preparo.sql`, `supabase/provas.sql`, `supabase/functions/preparo/` | `roster` and exam tables (`exam_layouts`, `scan_pages`, `exam_identity`) and their teacher-only Edge Function |
 | `pipeline/` | Local pipeline: preprocess, transcribe and pre-grade the scans offline |
 
 ## Notes

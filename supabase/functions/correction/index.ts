@@ -193,12 +193,29 @@ Deno.serve(async (req) => {
 
   if (action === "whoami") return json({ ok: true, email: who.email, role: who.role }, 200);
 
+  // Exams prepared in preparo.html stay hidden from monitors until a teacher releases
+  // them ("Disponibilizar na correção"). Runs without the column / flag are visible.
+  if (who.role !== "teacher") {
+    let rid = p.runId ? String(p.runId) : "";
+    if (!rid && p.itemId !== undefined && Number.isFinite(Number(p.itemId))) {
+      rid = (await rows(`correction_items?id=eq.${Number(p.itemId)}&select=run_id`))[0]?.run_id || "";
+    }
+    if (rid) {
+      const r = (await rows(`correction_runs?id=eq.${enc(rid)}&select=*`))[0];
+      if (r && r.available === false) {
+        return json({ error: "nao_disponivel", message: "Esta correção ainda não foi disponibilizada." }, 403);
+      }
+    }
+  }
+
   // ---------------- runs ----------------
   if (action === "listRuns") {
-    const rs = await rows(
-      `correction_runs?select=id,title,source,scale_total,archived,created_at&order=created_at.desc` +
+    const rs = (await rows(
+      `correction_runs?select=*&order=created_at.desc` +
       (p.includeArchived === true ? "" : "&archived=eq.false"),
-    );
+    )).filter((r: any) => who.role === "teacher" || r.available !== false)
+      .map((r: any) => ({ id: r.id, title: r.title, source: r.source, scale_total: r.scale_total,
+                          archived: r.archived, created_at: r.created_at, available: r.available !== false }));
     return json({ ok: true, runs: rs }, 200);
   }
 
