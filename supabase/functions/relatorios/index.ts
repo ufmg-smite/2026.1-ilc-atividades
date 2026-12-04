@@ -24,6 +24,9 @@
 //  (same check as the correction function; Authorization: Bearer <token>):
 //    { action:"staffList" }            -> { ok, runs:[{runId,title,published}],
 //                                           students:[{matricula,nome,grades:{runId: n|null}}] }
+//    { action:"staffNewCode", matricula } -> { ok, nome, code }  [teacher] replaces a lost
+//                                       access code (the old one stops working; only
+//                                       the hash is stored — the new code is shown once)
 //    { action:"staffReport", matricula } -> same payload as "report", unpublished
 //                                           documents included (exam.published=false)
 //  Staff views are logged in staff_report_views (supabase/staff_views.sql), never in
@@ -486,6 +489,32 @@ async function staff(req: Request, p: Record<string, any>): Promise<Response> {
   if (!who) return json({ error: "denied", message: "Acesso restrito à equipe (entre com a conta Google autorizada)." }, 403);
   const runs = await byDateDesc(await rows(`report_runs?select=*&order=created_at.asc`));
 
+  // A student lost their code: codes are stored only as a salted hash, so a lost one
+  // cannot be recovered — a teacher issues a NEW one (shown once, here) instead.
+  if (p.action === "staffNewCode") {
+    if (who.role !== "teacher") return json({ error: "denied", message: "Somente docentes geram códigos." }, 403);
+    const m = normMatricula(p.matricula);
+    if (!m) return json({ error: "missing", message: "Informe a matrícula." }, 400);
+    const acc = (await rows(`student_access?matricula=eq.${encodeURIComponent(m)}&preview=eq.false&select=matricula,nome`))[0];
+    if (!acc) return json({ error: "not_found", message: "Matrícula sem acesso cadastrado." }, 404);
+    const ALPH = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";      // no 0/O, 1/I/L: read aloud or copied by hand
+    let code = "";
+    while (code.length < 10) {                         // rejection sampling: no modulo bias
+      for (const b of crypto.getRandomValues(new Uint8Array(16))) {
+        if (b < 248 && code.length < 10) code += ALPH[b % 31];
+      }
+    }
+    const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const hash = await pbkdf2Hex(normCode(code), salt, 100000);
+    const r = await db(`student_access?matricula=eq.${encodeURIComponent(m)}`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ code_salt: salt, code_hash: hash, iterations: 100000, active: true }),
+    });
+    if (!r.ok) return json({ error: "db", message: "Falha ao salvar o novo código." }, 500);
+    console.log("staffNewCode", who.email, m);           // who reset whose code (function logs)
+    return json({ ok: true, nome: acc.nome, matricula: m, code: code.slice(0, 5) + "-" + code.slice(5) }, 200);
+  }
+
   if (p.action === "staffList") {
     const [students, links] = await Promise.all([
       allRows(`student_access?active=eq.true&preview=eq.false&select=matricula,nome&order=matricula`),
@@ -545,10 +574,11 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
   let p: Record<string, any>;
   try { p = await req.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
-  if (!p || !["report", "doc", "staffList", "staffReport", "staffDoc"].includes(p.action)) return json({ error: "Unknown action" }, 400);
+  if (!p || !["report", "doc", "staffList", "staffReport", "staffDoc", "staffNewCode"].includes(p.action)) return json({ error: "Unknown action" }, 400);
 
   try {
-    if (p.action === "staffList" || p.action === "staffReport" || p.action === "staffDoc") return await staff(req, p);
+    if (p.action === "staffList" || p.action === "staffReport" || p.action === "staffDoc" ||
+        p.action === "staffNewCode") return await staff(req, p);
     const mat = normMatricula(p.matricula), code = normCode(p.code);
     if (!mat || !code) return json({ error: "missing", message: "Informe a matrícula e o código." }, 400);
     const ip = clientIp(req);

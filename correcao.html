@@ -9,6 +9,7 @@
   <script src="lib/katex/katex.min.js"></script>
   <script src="lib/marked.min.js"></script>
   <script src="lib/purify.min.js"></script>
+  <script src="ia-local.js"></script>
   <style>
     * { box-sizing: border-box; }
     html, body { height: 100%; }
@@ -137,6 +138,16 @@
     #rubEffect { font-size:12.5px; margin-top:10px; }
     #rubEffect table td, #rubEffect table th { padding:2px 6px; font-size:12px; }
     #rubEffect .up { color:#188038; } #rubEffect .down { color:#c5221f; }
+    .iagrid { display:grid; grid-template-columns: 150px 1fr; gap:6px 10px; align-items:center; }
+    .iagrid label { margin:0; font-size:13px; color:#5f6368; }
+    .iaq { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; }
+    .iaq label { display:flex; gap:5px; align-items:center; margin:0; }
+    .iaq input, .iaopts input[type=checkbox], .iaopts input[type=radio] { width:auto; }
+    .iaopts { font-size:13px; display:flex; flex-direction:column; gap:4px; margin-top:8px; }
+    .iaopts label { display:flex; gap:6px; align-items:center; margin:0; }
+    #iaBar { height:8px; background:#e8eaed; border-radius:4px; overflow:hidden; margin-top:10px; }
+    #iaBar > div { height:100%; width:0; background:#1a73e8; transition:width .3s; }
+    #iaLog { font-size:12px; max-height:140px; overflow-y:auto; margin-top:6px; color:#5f6368; white-space:pre-wrap; }
     kbd { background:#f1f3f4; border:1px solid #dadce0; border-bottom-width:2px; border-radius:4px;
           padding:1px 5px; font-family:ui-monospace, Menlo, monospace; font-size:11.5px; }
     .keys { display:grid; grid-template-columns:auto 1fr; gap:6px 12px; align-items:baseline; font-size:13px; }
@@ -201,6 +212,7 @@
     <span class="spacer"></span>
     <button class="ghost" onclick="openRubric()" title="b">Barema</button>
     <button class="ghost" onclick="openReport()" title="relatório dos alunos">Relatório</button>
+    <button class="ghost" id="iaBtn" onclick="openIA()" style="display:none" title="pré-correção com um modelo no seu computador">IA local</button>
     <button class="ghost deskOnly" onclick="exportCsv()">CSV</button>
     <button class="ghost deskOnly" onclick="openHelp()" title="?">Teclas</button>
     <span class="who deskOnly" id="who"></span>
@@ -347,6 +359,62 @@
 </div>
 
 <!-- ===== keyboard help ===== -->
+<!-- ===== local AI: model settings + pre-correction (teachers) ===== -->
+<div class="overlay hidden" id="iaOv">
+  <div class="modal" style="max-width:720px">
+    <h2>IA local</h2>
+    <p class="hint">O modelo roda <b>neste computador</b>: as respostas vão do navegador direto para ele, e só o
+      resultado (critérios atendidos + comentário) volta para a plataforma. A pré-correção é só uma
+      proposta — a nota é sempre de quem corrige.</p>
+
+    <div class="sect"><label>Modelo</label>
+      <div class="iagrid">
+        <label for="iaServer">Servidor</label>
+        <input id="iaServer" placeholder="http://localhost:11434" autocomplete="off">
+        <label for="iaApi">Tipo</label>
+        <select id="iaApi"><option value="ollama">ollama</option>
+          <option value="openai">compatível com OpenAI (LM Studio, llama.cpp, vLLM…)</option></select>
+        <label for="iaText">Modelo de texto<br><span class="hint">(avalia os critérios)</span></label>
+        <input id="iaText" list="iaModels" placeholder="ex.: qwen3:8b" autocomplete="off">
+        <label for="iaVision">Modelo de visão<br><span class="hint">(transcreve as fotos)</span></label>
+        <input id="iaVision" list="iaModels" placeholder="ex.: qwen3-vl:4b-instruct" autocomplete="off">
+      </div>
+      <datalist id="iaModels"></datalist>
+      <div class="iaopts">
+        <label><input type="checkbox" id="iaThink"> raciocínio do modelo de texto (ollama; mais lento, mais cuidadoso)</label>
+        <label>pausa de <input id="iaPause" type="number" min="0" step="0.5" style="width:60px"> s entre chamadas;
+          a cada <input id="iaBatch" type="number" min="1" style="width:60px"> chamadas, descarrega o modelo e descansa
+          <input id="iaRest" type="number" min="0" style="width:60px"> s</label>
+      </div>
+      <div class="row" style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+        <button class="ghost" onclick="iaTest()">Testar conexão</button>
+        <span id="iaConn" class="hint"></span>
+      </div>
+      <p class="hint">Qualquer modelo que o servidor tenha serve: digite o nome (os instalados aparecem como sugestão).
+        Primeira vez com o ollama: ele precisa aceitar este site — <code>OLLAMA_ORIGINS=https://ufmg-smite.github.io</code>.</p>
+    </div>
+
+    <div class="sect"><label>Pré-correção — <span id="iaRunTitle"></span></label>
+      <div class="iaq" id="iaQs"></div>
+      <div class="iaopts">
+        <label><input type="radio" name="iaScope" value="new" checked> só respostas sem proposta</label>
+        <label><input type="radio" name="iaScope" value="all"> refazer as propostas de todas as respostas ainda sem nota</label>
+        <label><input type="checkbox" id="iaTransc" checked> transcrever antes as fotos ainda sem transcrição</label>
+      </div>
+      <div class="row" style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+        <button class="green" id="iaStart" onclick="iaStart()">Iniciar</button>
+        <button class="ghost" id="iaPauseBtn" onclick="iaPause()" disabled>Pausar</button>
+        <button class="grey" id="iaStop" onclick="iaStop()" disabled>Parar</button>
+        <span class="spacer" style="flex:1"></span>
+        <button class="grey" onclick="closeIA()">Fechar</button>
+      </div>
+      <div id="iaBar"><div></div></div>
+      <div id="iaStatus" class="hint" aria-live="polite"></div>
+      <div id="iaLog"></div>
+    </div>
+  </div>
+</div>
+
 <div class="overlay hidden" id="helpOv" onclick="closeHelp()">
   <div class="modal" style="max-width:520px" onclick="event.stopPropagation()">
     <h2>Teclas</h2>
@@ -1240,6 +1308,10 @@
   };
 
   document.addEventListener("keydown", async (e) => {
+    if (!$("iaOv").classList.contains("hidden")) {
+      if (e.key === "Escape" && !IA.running) closeIA();
+      return;
+    }
     if (!$("rubricOv").classList.contains("hidden")) {
       if (e.key === "Escape") closeRubric();
       return;                                    // barème dialog owns the keyboard
@@ -1361,6 +1433,194 @@
     if (row) { jump(parseInt(row.dataset.i, 10)); $("sidebar").classList.remove("open"); }
   });
 
+  // ---------- local AI: settings + pre-correction (teachers) ----------
+  const IA = { running: false, paused: false, stop: false, resume: null, calls: 0, t0: 0, done: 0, total: 0 };
+  function iaReadForm() {
+    const D = IALocal.DEFAULTS, num = (id, d) => { const x = parseFloat($(id).value); return Number.isFinite(x) && x >= 0 ? x : d; };
+    return { ...IALocal.load(),
+      server: $("iaServer").value.trim() || D.server, api: $("iaApi").value,
+      textModel: $("iaText").value.trim(), visionModel: $("iaVision").value.trim(),
+      think: $("iaThink").checked, pause: num("iaPause", D.pause),
+      batch: Math.max(1, Math.round(num("iaBatch", D.batch))), rest: num("iaRest", D.rest) };
+  }
+  window.openIA = function () {
+    const c = IALocal.load();
+    $("iaServer").value = c.server; $("iaApi").value = c.api; $("iaText").value = c.textModel;
+    $("iaVision").value = c.visionModel; $("iaThink").checked = !!c.think;
+    $("iaPause").value = c.pause; $("iaBatch").value = c.batch; $("iaRest").value = c.rest;
+    const run = (window.__runs || []).find((x) => x.id === RUN);
+    $("iaRunTitle").textContent = run ? run.title : RUN || "—";
+    $("iaQs").innerHTML = (window.__rubric || []).map((q) => {
+      const n = (q.criteria || []).length;
+      return `<label title="${n ? n + " critérios" : "sem barema"}"><input type="checkbox" value="${escapeHtml(q.question_id)}"` +
+        `${n ? " checked" : " disabled"}> ${escapeHtml(q.question_id)}${n ? "" : " (sem barema)"}</label>`;
+    }).join("") || "<span class='hint'>Nenhuma questão.</span>";
+    if (!IA.running) { $("iaStatus").textContent = ""; $("iaLog").textContent = ""; $("iaBar").firstElementChild.style.width = "0"; }
+    $("iaOv").classList.remove("hidden");
+    iaTest(true);
+  };
+  window.closeIA = function () {
+    if (IA.running) { $("iaStatus").textContent = "Em andamento — pause ou pare antes de fechar."; return; }
+    $("iaOv").classList.add("hidden");
+  };
+  window.iaTest = async function (quiet) {
+    const cfg = iaReadForm();
+    $("iaConn").textContent = "conectando…";
+    try {
+      const ms = await IALocal.listModels(cfg);
+      $("iaModels").innerHTML = ms.map((m) => `<option value="${escapeHtml(m.name)}">` +
+        `${m.size ? (m.size / 1e9).toFixed(1) + " GB" : ""}</option>`).join("");
+      const names = new Set(ms.map((m) => m.name));
+      const miss = [cfg.textModel, cfg.visionModel].filter((x) => x && !names.has(x));
+      const big = ms.filter((m) => m.size && m.size > 7.5e9 && [cfg.textModel, cfg.visionModel].includes(m.name));
+      $("iaConn").innerHTML = `<span class="ok">✓ conectado — ${ms.length} modelo(s) no servidor</span>` +
+        (miss.length ? ` · <span class="err">não encontrado(s): ${miss.map(escapeHtml).join(", ")}</span>` : "") +
+        (big.length ? ` · <span class="err">${big.map((m) => escapeHtml(m.name)).join(", ")} &gt; 7,5 GB: pode não caber na placa de vídeo e ficar lento</span>` : "");
+      if (!quiet) IALocal.save(cfg);
+      return true;
+    } catch (e) {
+      $("iaConn").innerHTML = `<span class="err">Sem conexão com ${escapeHtml(cfg.server)}.</span> ` +
+        `Confira se o servidor está rodando e (ollama) se <code>OLLAMA_ORIGINS</code> inclui este site.`;
+      return false;
+    }
+  };
+  const iaSleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
+  function iaLog(t) { const l = $("iaLog"); l.textContent += t + "\n"; l.scrollTop = l.scrollHeight; }
+  function iaProgress(phase) {
+    const pct = IA.total ? Math.round(100 * IA.done / IA.total) : 0;
+    $("iaBar").firstElementChild.style.width = pct + "%";
+    const per = IA.done ? (Date.now() - IA.t0) / 1000 / IA.done : 0;
+    const left = per ? Math.round(per * (IA.total - IA.done) / 60) : null;
+    $("iaStatus").textContent = `${phase} · ${IA.done}/${IA.total} (${pct}%)` +
+      (per ? ` · ~${per.toFixed(1)} s por chamada · faltam ~${left} min` : "") + (IA.paused ? " · PAUSADO" : "");
+  }
+  // Between two model calls: honour pause/stop, pace gently, and every `batch` calls
+  // unload the model and rest (tight loops of model calls crashed WSL twice).
+  async function iaGate(cfg, model) {
+    IA.calls++;
+    if (IA.stop) return false;
+    await iaSleep(cfg.pause);
+    if (IA.calls % cfg.batch === 0 && cfg.rest > 0) {
+      iaLog(`pausa de ${cfg.rest} s (modelo descarregado)`);
+      await IALocal.unload(cfg, model);
+      await iaSleep(cfg.rest);
+    }
+    while (IA.paused && !IA.stop) await new Promise((r) => { IA.resume = r; });
+    return !IA.stop;
+  }
+  window.iaPause = function () {
+    IA.paused = !IA.paused;
+    $("iaPauseBtn").textContent = IA.paused ? "Continuar" : "Pausar";
+    if (!IA.paused && IA.resume) { IA.resume(); IA.resume = null; }
+    $("iaStatus").textContent += IA.paused ? " · pausando após a chamada atual…" : "";
+  };
+  window.iaStop = function () {
+    IA.stop = true; if (IA.resume) { IA.resume(); IA.resume = null; }
+    $("iaStatus").textContent += " · parando após a chamada atual…";
+  };
+  window.iaStart = async function () {
+    if (IA.running) return;
+    const cfg = iaReadForm();
+    if (!cfg.textModel) { $("iaConn").innerHTML = `<span class="err">Indique o modelo de texto.</span>`; return; }
+    if (!(await iaTest())) return;
+    IALocal.save(cfg);
+    const qids = [...$("iaQs").querySelectorAll("input:checked")].map((x) => x.value);
+    if (!qids.length) { $("iaStatus").textContent = "Escolha ao menos uma questão."; return; }
+    const scope = (document.querySelector('input[name="iaScope"]:checked') || {}).value || "new";
+    const doTransc = $("iaTransc").checked;
+    Object.assign(IA, { running: true, paused: false, stop: false, calls: 0, done: 0, total: 0, t0: Date.now() });
+    $("iaStart").disabled = true; $("iaPauseBtn").disabled = false; $("iaStop").disabled = false;
+    $("iaPauseBtn").textContent = "Pausar"; $("iaLog").textContent = "";
+    let wake = null; try { wake = await navigator.wakeLock.request("screen"); } catch {}
+    const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    let nT = 0, nP = 0, nErr = 0;
+    try {
+      // 1. read every chosen question's queue (statement, barème, answers, signed scan URLs)
+      $("iaStatus").textContent = "lendo as respostas…";
+      const Q = [];
+      for (const qid of qids) {
+        const r = await api({ action: "queue", runId: RUN, questionId: qid });
+        if (!r.ok) { iaLog(`! ${qid}: ${r.data.error || "falha ao ler"}`); continue; }
+        const crit = r.data.criteria || [];
+        if (!crit.length) { iaLog(`! ${qid}: sem barema — pulada`); continue; }
+        const todo = (r.data.items || []).filter((it) => !it.decision && (scope === "all" || !it.proposal));
+        Q.push({ qid, question: r.data.question, crit, todo, at: Date.now() });
+      }
+      const needT = (it) => doTransc && cfg.visionModel && (it.images || []).length && !it.transcriptionEdited &&
+                            !(it.transcription || "").trim();
+      const nImgs = Q.reduce((a, q) => a + q.todo.filter(needT).reduce((b, it) => b + it.images.length, 0), 0);
+      const nItems = Q.reduce((a, q) => a + q.todo.length, 0);
+      IA.total = nImgs + nItems;
+      iaLog(`${nItems} resposta(s) a avaliar; ${nImgs} foto(s) a transcrever.`);
+      if (doTransc && !cfg.visionModel && Q.some((q) => q.todo.some((it) => (it.images || []).length && !(it.transcription || "").trim()))) {
+        iaLog("! sem modelo de visão: respostas só com foto serão avaliadas sem transcrição.");
+      }
+      // 2. transcribe photos first (vision model), then free the GPU for the text model
+      for (const q of Q) {
+        for (const it of q.todo.filter(needT)) {
+          if (IA.stop) break;
+          if (Date.now() - q.at > 10 * 60000) {     // signed scan URLs last 15 min: refresh
+            const r = await api({ action: "queue", runId: RUN, questionId: q.qid });
+            if (r.ok) { const m = new Map((r.data.items || []).map((x) => [x.id, x])); for (const t of q.todo) if (m.has(t.id)) t.images = m.get(t.id).images; q.at = Date.now(); }
+          }
+          const pages = [];
+          for (const url of it.images) {
+            iaProgress(`transcrevendo ${q.qid} — ${it.studentName || ""}`);
+            try {
+              const b64 = await IALocal.imageBase64(url);
+              const out = await IALocal.chat(cfg, cfg.visionModel,
+                [{ role: "system", content: IALocal.TRANSCRIBE_SYSTEM }, { role: "user", content: IALocal.TRANSCRIBE_PHOTO }],
+                { images: [b64], json: false, think: false, numPredict: 2048 });
+              const t = IALocal.cleanLoop(out.text.trim(), out.truncated);
+              if (t && t.replace(/[\[\]. ]/g, "").toLowerCase() !== "embranco") pages.push(t);
+            } catch (e) { nErr++; iaLog(`! foto de ${it.studentName || it.id}: ${e.message}`); }
+            IA.done++;
+            if (!(await iaGate(cfg, cfg.visionModel))) break;
+          }
+          if (IA.stop) break;
+          const txt = pages.join("\n\n");
+          if (txt) {
+            const r = await api({ action: "saveTranscription", itemId: it.id, transcription: txt, source: "model" });
+            if (r.ok) { it.transcription = txt; nT++; } else iaLog(`! transcrição de ${it.studentName || it.id}: ${r.data.message || r.data.error}`);
+          }
+        }
+        if (IA.stop) break;
+      }
+      if (nImgs && cfg.visionModel !== cfg.textModel) await IALocal.unload(cfg, cfg.visionModel);
+      // 3. criteria verdicts (text model) — never a score
+      for (const q of Q) {
+        for (const it of q.todo) {
+          if (IA.stop) break;
+          iaProgress(`avaliando ${q.qid} — ${it.studentName || ""}`);
+          const answer = [it.typedAnswer, it.transcription].map((x) => (x || "").trim()).filter(Boolean).join("\n\n");
+          try {
+            const out = await IALocal.chat(cfg, cfg.textModel,
+              [{ role: "user", content: IALocal.gradingPrompt(q.question || {}, q.crit, answer) }],
+              { json: true, think: cfg.think, numPredict: cfg.think ? 6144 : 1024 });
+            const d = IALocal.parseJson(out.text);
+            const r = await api({ action: "saveProposal", itemId: it.id, criteria: d.criteria || {},
+                                  justification: d.justification || "", model: cfg.textModel });
+            if (r.ok) nP++; else { nErr++; iaLog(`! proposta de ${it.studentName || it.id}: ${r.data.error || "falha"}`); }
+          } catch (e) { nErr++; iaLog(`! ${q.qid} ${it.studentName || it.id}: ${e.message}`); }
+          IA.done++;
+          if (!(await iaGate(cfg, cfg.textModel))) break;
+        }
+        if (IA.stop) break;
+      }
+      await IALocal.unload(cfg, cfg.textModel);
+      iaProgress(IA.stop ? "interrompido" : "concluído");
+      iaLog(`${IA.stop ? "Interrompido" : "Concluído"}: ${nP} proposta(s), ${nT} transcrição(ões), ${nErr} erro(s).` +
+            (IA.stop ? " Iniciar de novo continua de onde parou." : ""));
+    } finally {
+      IA.running = false;
+      $("iaStart").disabled = false; $("iaPauseBtn").disabled = true; $("iaStop").disabled = true;
+      window.removeEventListener("beforeunload", warn);
+      try { wake && wake.release(); } catch {}
+      if (QID) await loadQueue();   // show the new proposals
+    }
+  };
+
   // ---------- boot ----------
   (async function init() {
     captureHash();
@@ -1370,6 +1630,7 @@
     $("loggedOut").classList.add("hidden");
     $("loggedIn").classList.remove("hidden");
     $("who").textContent = `${EMAIL} · ${ROLE === "teacher" ? "docente" : "monitor"}`;
+    $("iaBtn").style.display = ROLE === "teacher" && window.IALocal ? "" : "none";
     const rs = await api({ action: "listRuns" });
     const runs = (rs.data && rs.data.runs) || [];
     window.__runs = runs;

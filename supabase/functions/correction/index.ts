@@ -17,7 +17,8 @@
 //    { action:"saveRubric",     runId, questionId, question?, criteria } [teacher]
 //    { action:"queue",          runId, questionId, order? }
 //    { action:"commit",         itemId, score, justification, criteria, kind }
-//    { action:"saveTranscription", itemId, transcription }
+//    { action:"saveTranscription", itemId, transcription, source? }   source "model" = [teacher]
+//    { action:"saveProposal",   itemId, criteria, justification, model }   [teacher] local-AI pre-correction
 //    { action:"exportRows",     runId }
 //    { action:"reportStatus",   runId }        student report: state, links, progress
 //    { action:"publishReport",  runId, published, title?, notaBase? }    [teacher]
@@ -115,7 +116,7 @@ async function authStaff(
 // Monitors grade (queue, commit, history, export); preparing a correction
 // (runs, imports, barème) and publishing/linking reports is for teachers.
 const TEACHER_ACTIONS = new Set(["saveRun", "importFromQuiz", "saveRubric", "publishReport", "linkStudent",
-                                 "gradesTable"]);
+                                 "gradesTable", "saveProposal"]);
 
 // ---------- rate limiting (same DB-backed scheme as the quiz function) ----------
 // This endpoint runs with "Verify JWT" off, so it is publicly reachable and does
@@ -529,6 +530,19 @@ Deno.serve(async (req) => {
     if (typeof p.transcription !== "string" || p.transcription.length > 20000) {
       return json({ error: "Transcrição inválida" }, 400);
     }
+    // From the teacher's local model (pre-correction): never over a human-fixed one.
+    if (p.source === "model") {
+      if (who.role !== "teacher") return json({ error: "Somente docentes" }, 403);
+      const it = (await rows(`correction_items?id=eq.${itemId}&select=id,transcription_edited`))[0];
+      if (!it) return json({ error: "Resposta não encontrada" }, 404);
+      if (it.transcription_edited) return json({ error: "edited", message: "Transcrição já corrigida por uma pessoa." }, 409);
+      const u = await db(`correction_items?id=eq.${itemId}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ transcription: p.transcription }),
+      });
+      if (!u.ok) return json({ error: "Falha ao salvar a transcrição" }, 500);
+      return json({ ok: true, transcription: p.transcription }, 200);
+    }
     const item = (await rows(`correction_items?id=eq.${itemId}&select=id,transcription`))[0];
     if (!item) return json({ error: "Resposta não encontrada" }, 404);
     if (p.transcription !== item.transcription) {
@@ -546,6 +560,33 @@ Deno.serve(async (req) => {
       });
     }
     return json({ ok: true, transcription: p.transcription }, 200);
+  }
+
+  // Local-AI pre-correction (runs in the teacher's browser against their own model
+  // server): one proposal = a verdict per criterion + a short comment, never a score.
+  // Only for answers without a human decision; append-only (the newest one wins).
+  if (action === "saveProposal") {
+    const itemId = Number(p.itemId);
+    if (!Number.isInteger(itemId) || itemId <= 0) return json({ error: "itemId inválido" }, 400);
+    const it = (await rows(`correction_items?id=eq.${itemId}&select=id,run_id,question_id`))[0];
+    if (!it) return json({ error: "Resposta não encontrada" }, 404);
+    const defs = await rows(`correction_criteria?run_id=eq.${enc(it.run_id)}&question_id=eq.${enc(it.question_id)}` +
+                            `&active=eq.true&select=key`);
+    const v = p.criteria && typeof p.criteria === "object" ? p.criteria : {};
+    const clean: Record<string, { met: boolean; note: string }> = {};
+    for (const d of defs) {
+      clean[d.key] = { met: v[d.key]?.met === true, note: String(v[d.key]?.note ?? "").slice(0, 400) };
+    }
+    const r = await db(`correction_proposals`, {
+      method: "POST", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        item_id: itemId, criteria: clean,
+        justification: String(p.justification ?? "").slice(0, 2000),
+        model: String(p.model ?? "").slice(0, 120), source: "local",
+      }),
+    });
+    if (!r.ok) return json({ error: "Falha ao salvar a proposta" }, 500);
+    return json({ ok: true }, 200);
   }
 
   // ---------------- export ----------------

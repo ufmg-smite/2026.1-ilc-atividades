@@ -123,6 +123,22 @@
     <div style="overflow-x:auto"><table class="qlist relat"><thead id="relatHead"></thead><tbody id="relatRows"></tbody></table></div>
   </div>
 
+  <!-- new access code, shown ONCE -->
+  <div id="codeOv" role="dialog" aria-modal="true" aria-labelledby="codeOvTitle"
+       style="position:fixed;inset:0;background:#0006;display:none;align-items:center;justify-content:center;z-index:50;padding:16px;">
+    <div style="background:#fff;border-radius:10px;padding:20px 22px;max-width:420px;width:100%;">
+      <h2 id="codeOvTitle" style="margin:0 0 6px">Novo código de acesso</h2>
+      <p class="sub" id="codeOvName"></p>
+      <p style="font:600 26px ui-monospace,Menlo,Consolas,monospace;letter-spacing:2px;margin:14px 0;text-align:center" id="codeOvCode"></p>
+      <p class="hint">Anote ou copie agora: ele não será mostrado de novo. O código anterior já não funciona.
+        A planilha local de códigos (<code>dados/</code>) fica desatualizada para este aluno.</p>
+      <div class="row" style="justify-content:flex-end">
+        <button class="ghost" id="codeOvCopy">Copiar</button>
+        <button class="status" id="codeOvClose">Fechar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ===== in-class commitment roster ("entrega em aula") ===== -->
   <div class="card hidden" id="entregaCard">
     <h2>Entrega em aula</h2>
@@ -424,13 +440,15 @@
       if (!RELAT) return;
       const doc = $("relatDoc").value, qy = norm($("relatSearch").value.trim());
       const runs = RELAT.runs.filter((x) => !doc || x.runId === doc);
-      $("relatHead").innerHTML = "<tr><th>Aluno</th><th>Matrícula</th>" +
+      $("relatHead").innerHTML = "<tr><th>Aluno</th><th>Matrícula</th><th>Código</th>" +
         runs.map((x) => `<th>${escapeHtml(x.title)}${x.published ? "" : " *"}</th>`).join("") + "</tr>";
       const link = (mat, run, txt) => `<a href="./?ver=${encodeURIComponent(mat)}${run ? "&doc=" + encodeURIComponent(run) : ""}" target="_blank" rel="opener">${txt}</a>`;   // opener: the new tab inherits the sessionStorage login
       const rowsHtml = RELAT.students
         .filter((s) => !qy || norm(s.nome).includes(qy) || s.matricula.includes(qy))
         .filter((s) => !doc || doc in s.grades)
         .map((s) => "<tr><td>" + link(s.matricula, doc, escapeHtml(String(s.nome || ""))) + `</td><td class="mat">${escapeHtml(s.matricula)}</td>` +
+          `<td><button class="ghost newcode" data-mat="${escapeHtml(s.matricula)}" data-nome="${escapeHtml(String(s.nome || ""))}"` +
+          ` style="padding:3px 8px;font-size:12px" title="gera um código novo (o antigo deixa de valer)">novo</button></td>` +
           runs.map((x) => !(x.runId in s.grades) ? `<td class="g">—</td>`
             : `<td class="g">${link(s.matricula, x.runId, s.grades[x.runId] == null ? "em correção" : String(s.grades[x.runId]))}</td>`).join("") + "</tr>");
       $("relatRows").innerHTML = rowsHtml.join("");
@@ -454,6 +472,34 @@
       if (!$("editor").classList.contains("hidden")) return;   // unsaved changes kept
       for (const id of PANELS) $(id).classList.add("hidden");
       syncRelat(); $("relatCard").scrollIntoView({ behavior: "smooth" });
+    });
+    // A student lost their access code: only a hash is stored, so a NEW one is issued
+    // and shown once (the old one stops working).
+    $("relatRows").addEventListener("click", async (e) => {
+      const b = e.target.closest("button.newcode");
+      if (!b) return;
+      const mat = b.dataset.mat, nome = b.dataset.nome;
+      if (!confirm(`Gerar um código NOVO para ${nome} (${mat})?\n\nO código atual deixa de funcionar.`)) return;
+      b.disabled = true;
+      try {
+        const token = await getValidToken();
+        let r, d = {};
+        try {
+          r = await fetch(RELAT_URL, { method: "POST", headers: { "Content-Type": "application/json",
+            Authorization: "Bearer " + token }, body: JSON.stringify({ action: "staffNewCode", matricula: mat }) });
+          d = await r.json().catch(() => ({}));
+        } catch { alert("Falha de conexão."); return; }
+        if (!r.ok || !d.ok) { alert(d.message || "Não foi possível gerar o código."); return; }
+        $("codeOvName").textContent = `${d.nome} — matrícula ${d.matricula}`;
+        $("codeOvCode").textContent = d.code;
+        $("codeOv").style.display = "flex";
+      } finally { b.disabled = false; }
+    });
+    $("codeOvClose").addEventListener("click", () => { $("codeOv").style.display = "none"; $("codeOvCode").textContent = ""; });
+    $("codeOvCopy").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText($("codeOvCode").textContent); $("codeOvCopy").textContent = "Copiado ✓"; }
+      catch { $("codeOvCopy").textContent = "Copie à mão"; }
+      setTimeout(() => { $("codeOvCopy").textContent = "Copiar"; }, 2000);
     });
     $("relatSearch").addEventListener("input", drawRelat);
     $("relatDoc").addEventListener("change", drawRelat);
