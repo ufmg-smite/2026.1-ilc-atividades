@@ -44,6 +44,9 @@
     .preview ul { padding-left:20px; } .preview p { margin:0 0 6px; }
     .preview code { background:#f5f2fb; padding:1px 5px; border-radius:4px; }
     .hidden { display:none; }
+    .endmode { display:flex; gap:18px; flex-wrap:wrap; }
+    .endmode label { display:flex; align-items:center; gap:6px; margin:0; color:#202124; font-size:14px; cursor:pointer; }
+    .endmode input { width:auto; margin:0; }
     .hint { font-size:12px; color:#5f6368; margin-top:4px; }
     .navlinks { margin-top:10px; } .navbtn { display:inline-block; padding:7px 12px; border:1px solid #dadce0;
       border-radius:6px; text-decoration:none; color:#1a73e8; font-size:14px; background:#fff; }
@@ -131,8 +134,19 @@
     <input id="qtitle" placeholder="ILC — Semana 3" autocomplete="off" />
     <label>Descrição (Markdown, opcional)</label>
     <textarea id="qdesc" placeholder="Instruções gerais…"></textarea>
-    <label>Duração (minutos)</label>
-    <input id="qdur" type="number" value="480" min="1" oninput="showDurEnd()" />
+    <label>Término</label>
+    <div class="endmode" role="radiogroup">
+      <label><input type="radio" name="endMode" value="dur" checked onchange="showEndMode()" /> após uma duração</label>
+      <label><input type="radio" name="endMode" value="fixed" onchange="showEndMode()" /> em data/hora fixa</label>
+    </div>
+    <div id="durBox">
+      <label>Duração (minutos, contados a partir da abertura)</label>
+      <input id="qdur" type="number" value="480" min="1" oninput="showDurEnd()" />
+    </div>
+    <div id="fixedBox" class="hidden">
+      <label>Fecha em (data e hora)</label>
+      <input id="qend" type="datetime-local" oninput="showDurEnd()" />
+    </div>
     <p class="hint" id="qdurEnd"></p>
     <label>Entrega em aula — janela presencial (minutos)</label>
     <input id="qicm" type="number" min="1" value="30" placeholder="em branco = desativado" />
@@ -201,7 +215,33 @@
     const DEFAULT_DESC = "Esta é uma atividade prática individual sobre o conteúdo visto em aula.  Tente resolver todas as questões e explique brevemente seu raciocínio quando necessário. As respostas não precisam estar perfeitas, mas devem apresentar uma tentativa séria e indicar o que você compreendeu ou onde encontrou dificuldade.";
     const DEFAULT_DUR = 480;
     // Under the duration field: when the quiz would close if opened right now.
+    const endMode = () => (document.querySelector('input[name="endMode"]:checked') || {}).value || "dur";
+    window.showEndMode = function () {
+      const fixed = endMode() === "fixed";
+      $("durBox").classList.toggle("hidden", fixed);
+      $("fixedBox").classList.toggle("hidden", !fixed);
+      showDurEnd();
+    };
+    // ISO <-> the local "YYYY-MM-DDTHH:MM" of <input type="datetime-local">.
+    const isoToLocalInput = (iso) => {
+      const d = new Date(iso), z = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
+    };
+    const localInputToIso = (v) => { const d = new Date(v); return isNaN(d) ? null : d.toISOString(); };
     window.showDurEnd = function () {
+      if (endMode() === "fixed") {
+        const iso = localInputToIso($("qend").value);
+        if (!iso) { $("qdurEnd").textContent = "Escolha a data e a hora."; return; }
+        const end = new Date(iso);
+        const day = end.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit" });
+        const time = end.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        const left = Math.round((end - Date.now()) / 60000);
+        $("qdurEnd").textContent = left <= 0
+          ? `⚠ ${day} às ${time} já passou — a atividade não poderá ser aberta.`
+          : `Fecha ${day} às ${time}, qualquer que seja a hora de abertura` +
+            ` (se aberta agora: ${left >= 1440 ? Math.floor(left / 1440) + " d " + Math.floor(left % 1440 / 60) + " h" : Math.floor(left / 60) + " h " + left % 60 + " min"}). Questões com ⏱ próprio continuam contando da abertura.`;
+        return;
+      }
       const m = parseInt($("qdur").value, 10);
       if (!(m > 0)) { $("qdurEnd").textContent = ""; return; }
       const end = new Date(Date.now() + m * 60000);
@@ -600,7 +640,7 @@
     let editorBaseline = "";      // editor state at last open/save — to detect unsaved edits
     const editorState = () => JSON.stringify({
       id: $("qid").value, title: $("qtitle").value, desc: $("qdesc").value,
-      dur: $("qdur").value, icm: $("qicm").value, proof: $("qproof").checked, qs: collectQuestions(),
+      dur: $("qdur").value, mode: endMode(), end: $("qend").value, icm: $("qicm").value, proof: $("qproof").checked, qs: collectQuestions(),
     });
     function closeEditor() {
       if (editorState() !== editorBaseline &&
@@ -640,6 +680,8 @@
         $("qtitle").value = q.title || "";
         $("qdesc").value = q.description || "";
         $("qdur").value = q.durationMinutes || DEFAULT_DUR;
+        document.querySelector(`input[name="endMode"][value="${q.endsAtFixed ? "fixed" : "dur"}"]`).checked = true;
+        $("qend").value = q.endsAtFixed ? isoToLocalInput(q.endsAtFixed) : "";
         $("qicm").value = (q.inClassMinutes != null) ? q.inClassMinutes : "";
         $("qproof").checked = q.showProofTools === true;
         (q.questions || []).forEach((qq) => addQuestion(qq.id, qq.prompt, qq.durationMinutes));
@@ -650,10 +692,11 @@
         editingIsOpen = false; $("openWarn").classList.add("hidden");
         $("qid").value = ""; $("qid").disabled = false;
         $("qtitle").value = ""; $("qdesc").value = DEFAULT_DESC; $("qdur").value = DEFAULT_DUR;
+        document.querySelector('input[name="endMode"][value="dur"]').checked = true; $("qend").value = "";
         $("qicm").value = DEFAULT_ICM; $("qproof").checked = false;
         addQuestion("q1", "");
       }
-      showDurEnd();
+      showEndMode();
       $("editor").classList.remove("hidden");
       $("editor").scrollIntoView({ behavior: "smooth" });
       editorBaseline = editorState(); // fields populated -> mark as clean
@@ -695,6 +738,9 @@
 
     async function saveQuiz() {
       const newId = $("qid").value.trim();
+      if (endMode() === "fixed" && !localInputToIso($("qend").value)) {
+        $("editMsg").textContent = "Escolha a data e a hora de término."; $("editMsg").className = "err"; return;
+      }
       if (editingIsOpen && !confirm("Esta atividade está ABERTA. Salvar as alterações agora? Elas valem imediatamente para os alunos.")) return;
       $("editMsg").textContent = "Salvando…"; $("editMsg").className = "";
 
@@ -719,6 +765,7 @@
         title: $("qtitle").value.trim(),
         description: $("qdesc").value,
         durationMinutes: parseInt($("qdur").value, 10) || DEFAULT_DUR,
+        endsAtFixed: endMode() === "fixed" ? localInputToIso($("qend").value) : null,
         inClassMinutes: parseInt($("qicm").value, 10) || null,
         showProofTools: $("qproof").checked,
         questions: collectQuestions(),

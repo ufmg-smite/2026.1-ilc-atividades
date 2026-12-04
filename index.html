@@ -1016,6 +1016,19 @@
       return `${p2(m)}:${p2(s)}`;
     };
 
+    // Banner wording for a FAR deadline: a ticking clock under a day, "6 d 3 h" beyond
+    // (seconds ticking over days are noise); from one hour away, also WHEN it closes.
+    const leftLabel = (secs) => secs >= 86400
+      ? `${Math.floor(secs / 86400)} d ${Math.floor(secs % 86400 / 3600)} h` : mmss(secs);
+    const closesAt = (ms) => {
+      const d = new Date(ms), time = hhmm(ms);
+      if (d.toDateString() === new Date().toDateString()) return "hoje às " + time;
+      const tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
+      if (d.toDateString() === tmr.toDateString()) return "amanhã às " + time;
+      return d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" }) + " às " + time;
+    };
+    const endNote = (ms, secs) => secs >= 3600 ? ` · fecha <b>${closesAt(ms)}</b>` : "";
+
     // Turn a list of question numbers into "Questão 5" / "Questões 1–4" / "Questões 1, 3, 5".
     function fmtNums(nums) {
       nums = [...new Set(nums)].sort((a, b) => a - b);
@@ -1061,16 +1074,16 @@
       }
 
       if (DISTINCT_DEADLINES <= 1) {
-        banner.innerHTML = `Tempo restante: <span id="timer">${mmss(left)}</span>`;
+        banner.innerHTML = `Tempo restante: <span id="timer">${leftLabel(left)}</span>${endNote(nextEnd, left)}`;
       } else {
         // name the question(s) that close next, and keep a small live badge on each
         const closingNext = open.filter((qid) => state[qid].endsAt === nextEnd);
         const nums = closingNext.map((qid) => state[qid].num);
-        banner.innerHTML = `${fmtNums(nums)} — fecha em <span id="timer">${mmss(left)}</span>`;
+        banner.innerHTML = `${fmtNums(nums)} — fecha em <span id="timer">${leftLabel(left)}</span>${endNote(nextEnd, left)}`;
         for (const qid of open) {
           const s = state[qid], qleft = Math.max(0, Math.floor((s.endsAt - now) / 1000));
           s.badge.classList.remove("hidden");
-          s.badge.textContent = "⏱ " + mmss(qleft);
+          s.badge.textContent = "⏱ " + leftLabel(qleft);
           s.badge.classList.toggle("danger", qleft <= 120);
         }
       }

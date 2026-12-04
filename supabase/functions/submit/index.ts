@@ -10,7 +10,7 @@
 //    { action:"listQuizzes" }
 //    { action:"getQuiz",  quizId }
 //    { action:"saveQuiz", quizId, title, description, questions:[{id,prompt}] }
-//    { action:"open",     quizId, durationMinutes? }   // closes all others
+//    { action:"open",     quizId, durationMinutes? }   // closes all others; refused if a fixed end has passed
 //    { action:"close",    quizId }
 //    { action:"status",   quizId }
 //
@@ -85,17 +85,26 @@ const MAX_DURATION_MIN = 30 * 24 * 60;
 // the questions JSON); blank/absent = use the quiz's global duration_minutes. All
 // questions share the same opened_at, so a question's deadline is simply
 // opened_at + (perQ ?? global). This lets e.g. a "challenge" run longer than the rest.
+// The global clock: either a duration in minutes, or — when `ends_at_fixed` is set —
+// a fixed date/time, expressed here as the (fractional) minutes from the opening to
+// it, so every deadline below stays "opened_at + minutes" and lands exactly on it.
+function baseMinutes(quiz: any): number {
+  if (quiz.ends_at_fixed && quiz.opened_at) {
+    return (new Date(quiz.ends_at_fixed).getTime() - new Date(quiz.opened_at).getTime()) / 60000;
+  }
+  return quiz.duration_minutes;
+}
 function qDurationMinutes(quiz: any, qid: string): number {
   const qs = Array.isArray(quiz.questions) ? quiz.questions : [];
   const q = qs.find((x: any) => x && x.id === qid);
   const d = q ? Number(q.durationMinutes) : NaN;
-  return Number.isFinite(d) && d > 0 ? d : quiz.duration_minutes;
+  return Number.isFinite(d) && d > 0 ? d : baseMinutes(quiz);
 }
 // The quiz stays "open" (loadable) while ANY question is still open: its overall
 // end is opened_at + the LONGEST per-question duration (never below the global).
 function maxDurationMinutes(quiz: any): number {
   const qs = Array.isArray(quiz.questions) ? quiz.questions : [];
-  let m = quiz.duration_minutes;
+  let m = baseMinutes(quiz);
   for (const q of qs) {
     const d = q ? Number(q.durationMinutes) : NaN;
     if (Number.isFinite(d) && d > 0 && d > m) m = d;
@@ -394,7 +403,7 @@ Deno.serve(async (req) => {
     if (action === "listQuizzes") {
       const filter = p.includeArchived === true ? "" : "&archived=eq.false";
       const res = await db(
-        `quizzes?select=id,title,opened_at,duration_minutes,in_class_minutes,force_closed,archived,questions&order=id${filter}`,
+        `quizzes?select=id,title,opened_at,duration_minutes,ends_at_fixed,in_class_minutes,force_closed,archived,questions&order=id${filter}`,
       );
       if (!res.ok) return json({ error: "Could not list quizzes" }, 500);
       const rows = await res.json();
@@ -419,6 +428,7 @@ Deno.serve(async (req) => {
         quiz: {
           id: quiz.id, title: quiz.title, description: quiz.description,
           questions: quiz.questions, durationMinutes: quiz.duration_minutes,
+          endsAtFixed: quiz.ends_at_fixed ?? null,
           inClassMinutes: quiz.in_class_minutes ?? null,
           showProofTools: quiz.show_proof_tools === true,
           isOpen: windowState(quiz).isOpen,   // the editor warns that changes are live
@@ -499,17 +509,35 @@ Deno.serve(async (req) => {
       const dur = Number.isFinite(p.durationMinutes) && p.durationMinutes > 0
         ? Math.min(Math.floor(p.durationMinutes), MAX_DURATION_MIN)
         : 30;
+      // Optional fixed end (date/time) instead of the duration: null = use the duration.
+      let endsAtFixed: string | null = null;
+      if (p.endsAtFixed != null && p.endsAtFixed !== "") {
+        const t = new Date(String(p.endsAtFixed)).getTime();
+        if (!Number.isFinite(t)) return json({ error: "Data/hora de término inválida." }, 400);
+        if (t > Date.now() + MAX_DURATION_MIN * 60000) {
+          return json({ error: "Data/hora de término longe demais (máximo de 30 dias)." }, 400);
+        }
+        endsAtFixed = new Date(t).toISOString();
+      }
       // Optional in-class window (minutes). Must be below the global duration to
       // mean anything; null = feature off (ordinary single-phase quiz).
       const icmRaw = Number(p.inClassMinutes);
       const inClass = Number.isFinite(icmRaw) && icmRaw > 0
-        ? Math.min(Math.floor(icmRaw), dur) : null;
+        ? (endsAtFixed ? Math.min(Math.floor(icmRaw), MAX_DURATION_MIN) : Math.min(Math.floor(icmRaw), dur))
+        : null;
       // `originalId` is the id the editor was opened with (null for a new quiz).
       // Guard only when the client sent it, so an older cached page (which omits
       // the field) can still edit during the deploy window.
       const hasOrig = Object.prototype.hasOwnProperty.call(p, "originalId");
       const originalId = typeof p.originalId === "string" ? p.originalId : null;
       const existing = await getQuiz(quizId);
+      // A NEW or CHANGED fixed end must be in the future (re-saving an old, already
+      // finished activity with its past end is fine).
+      if (endsAtFixed && new Date(endsAtFixed).getTime() <= Date.now() &&
+          !(existing && existing.ends_at_fixed &&
+            new Date(existing.ends_at_fixed).getTime() === new Date(endsAtFixed).getTime())) {
+        return json({ error: "A data/hora de término já passou." }, 400);
+      }
       // Only an edit of THIS same quiz (originalId === quizId) may overwrite an
       // existing row. A new quiz (or an edit re-typed to a different existing id)
       // must not silently clobber another quiz that shares the id.
@@ -526,7 +554,7 @@ Deno.serve(async (req) => {
         return out;
       });
       const body = { title, description: description ?? null, questions: cleanQuestions,
-        duration_minutes: dur, in_class_minutes: inClass,
+        duration_minutes: dur, in_class_minutes: inClass, ends_at_fixed: endsAtFixed,
         show_proof_tools: p.showProofTools === true };
       let r: Response;
       if (existing) {
@@ -672,6 +700,10 @@ Deno.serve(async (req) => {
         method: "PATCH", headers: { Prefer: "return=minimal" },
         body: JSON.stringify({ force_closed: true }),
       });
+      if (quiz.ends_at_fixed && new Date(quiz.ends_at_fixed).getTime() <= Date.now()) {
+        return json({ error: "ends_passed",
+          message: "A data/hora de término desta atividade já passou. Edite-a antes de abrir." }, 409);
+      }
       const dur = Number.isFinite(p.durationMinutes) ? p.durationMinutes : quiz.duration_minutes;
       const nowIso = new Date().toISOString();
       const r = await db(`quizzes?id=eq.${encodeURIComponent(p.quizId)}`, {
@@ -680,7 +712,8 @@ Deno.serve(async (req) => {
       });
       if (!r.ok) return json({ error: "Could not open" }, 500);
       // Overall end = opened_at + the longest clock (a per-question one may exceed the global).
-      const maxDur = maxDurationMinutes({ questions: quiz.questions, duration_minutes: dur });
+      const maxDur = maxDurationMinutes({ questions: quiz.questions, duration_minutes: dur,
+                                          ends_at_fixed: quiz.ends_at_fixed, opened_at: nowIso });
       const endsAt = new Date(new Date(nowIso).getTime() + maxDur * 60000).toISOString();
       return json({ ok: true, endsAt }, 200);
     }
