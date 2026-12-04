@@ -129,6 +129,14 @@
     .modal input, .modal textarea { width:100%; padding:6px 7px; border:1px solid #dadce0;
                                     border-radius:5px; font:inherit; font-size:13px; }
     .modal input.pts { text-align:right; }
+    .rubmode { display:flex; gap:6px; margin:14px 0 8px; }
+    .rubmode button.on { background:#1a73e8; color:#fff; }
+    .rowtools { white-space:nowrap; }
+    .rowtools button { padding:4px 7px; }
+    #rubText { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12.5px; line-height:1.5; }
+    #rubEffect { font-size:12.5px; margin-top:10px; }
+    #rubEffect table td, #rubEffect table th { padding:2px 6px; font-size:12px; }
+    #rubEffect .up { color:#188038; } #rubEffect .down { color:#c5221f; }
     kbd { background:#f1f3f4; border:1px solid #dadce0; border-bottom-width:2px; border-radius:4px;
           padding:1px 5px; font-family:ui-monospace, Menlo, monospace; font-size:11.5px; }
     .keys { display:grid; grid-template-columns:auto 1fr; gap:6px 12px; align-items:baseline; font-size:13px; }
@@ -282,19 +290,36 @@
       <textarea id="rubGuide" rows="2"></textarea>
     </div>
 
-    <table id="rubTable">
-      <thead><tr><th>rótulo</th><th>o que ganha o ponto</th>
-        <th style="width:70px">pontos</th><th style="width:30px"></th></tr></thead>
-      <tbody></tbody>
-    </table>
+    <div class="rubmode" role="tablist">
+      <button class="ghost on" id="rubModeTable" onclick="rubMode('table')">Tabela</button>
+      <button class="ghost" id="rubModeText" onclick="rubMode('text')">Texto</button>
+    </div>
+    <div id="rubTableBox">
+      <table id="rubTable">
+        <thead><tr><th>rótulo</th><th>o que ganha o ponto</th>
+          <th style="width:70px">pontos</th><th style="width:96px"></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="hint">↑ ↓ (ou Alt+↑/↓ dentro da linha) mudam a ordem; as teclas 1–9 da correção seguem essa ordem.</p>
+    </div>
+    <div id="rubTextBox" class="hidden">
+      <p class="hint">Um critério por linha: <code>pontos | rótulo | o que ganha o ponto</code>
+        (ou três colunas coladas de uma planilha). A ordem das linhas é a ordem do barema.
+        Cada critério é reconhecido pelo <b>rótulo</b> (ou, se o rótulo mudou, pela descrição):
+        mudar os dois ao mesmo tempo cria um critério novo e desativa o antigo.</p>
+      <textarea id="rubText" rows="10" spellcheck="false" oninput="checkRubText()"></textarea>
+      <div id="rubTextCheck" class="hint"></div>
+    </div>
     <div class="row" style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
-      <button class="ghost" onclick="addCrit()">+ critério</button>
+      <button class="ghost" id="rubAddBtn" onclick="addCrit()">+ critério</button>
+      <button class="ghost" onclick="rubEffect()">Calcular efeito</button>
       <span class="hint">Total: <b id="rubTotal">0</b> pontos</span>
       <span class="spacer" style="flex:1"></span>
       <button class="grey" onclick="closeRubric()">Cancelar</button>
       <button class="green" onclick="saveRubric()">Salvar barema</button>
     </div>
     <div id="rubMsg" style="font-size:12.5px;margin-top:8px"></div>
+    <div id="rubEffect"></div>
   </div>
 </div>
 
@@ -840,7 +865,8 @@
     tb.innerHTML = "";
     for (const c of CRIT) addCrit(c);
     if (!CRIT.length) addCrit();
-    $("rubMsg").textContent = "";
+    $("rubMsg").textContent = ""; $("rubEffect").innerHTML = "";
+    RUB_MODE = "table"; showRubMode();
     $("rubricOv").classList.remove("hidden");
     updateRubTotal();
   };
@@ -854,31 +880,174 @@
       `<td><input class="cl" value="${escapeHtml((c && c.label) || "")}"></td>
        <td><input class="cd" value="${escapeHtml((c && c.detail) || "")}"></td>
        <td><input class="cp pts" type="number" step="0.5" min="0" value="${(c && c.points) != null ? c.points : 1}"></td>
-       <td><button class="red" style="padding:4px 8px">×</button></td>`;
-    tr.querySelector("button").onclick = () => { tr.remove(); updateRubTotal(); };
+       <td class="rowtools"><button class="ghost mvup" title="subir" aria-label="subir">↑</button><button
+         class="ghost mvdn" title="descer" aria-label="descer">↓</button> <button class="red del" title="remover"
+         aria-label="remover">×</button></td>`;
+    tr.querySelector(".del").onclick = () => { tr.remove(); updateRubTotal(); };
+    tr.querySelector(".mvup").onclick = () => moveRow(tr, -1);
+    tr.querySelector(".mvdn").onclick = () => moveRow(tr, +1);
+    tr.addEventListener("keydown", (e) => {
+      if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault(); e.stopPropagation();
+        const f = document.activeElement; moveRow(tr, e.key === "ArrowUp" ? -1 : +1); f && f.focus();
+      }
+    });
     tr.querySelector(".cp").oninput = updateRubTotal;
     tb.appendChild(tr);
     updateRubTotal();
   };
+  function moveRow(tr, d) {
+    if (d < 0 && tr.previousElementSibling) tr.parentNode.insertBefore(tr, tr.previousElementSibling);
+    else if (d > 0 && tr.nextElementSibling) tr.parentNode.insertBefore(tr.nextElementSibling, tr);
+  }
 
-  function readRubric() {
-    // The criterion id is internal and not editable: an existing one is preserved
-    // (kept on the row), a new row gets a short sequential id (c1, c2, …) on save.
-    // Rows with a label or detail are kept; fully-empty rows are dropped.
-    const rows = Array.from($("rubTable").querySelectorAll("tbody tr")).map((tr) => ({
+  // ---- text mode: "pontos | rótulo | descrição", one criterion per line ----
+  let RUB_MODE = "table";
+  function showRubMode() {
+    const t = RUB_MODE === "text";
+    $("rubTableBox").classList.toggle("hidden", t);
+    $("rubTextBox").classList.toggle("hidden", !t);
+    $("rubAddBtn").classList.toggle("hidden", t);
+    $("rubModeTable").classList.toggle("on", !t);
+    $("rubModeText").classList.toggle("on", t);
+  }
+  const fmtPts = (x) => String(x).replace(".", ",");
+  function tableRows() {
+    return Array.from($("rubTable").querySelectorAll("tbody tr")).map((tr) => ({
       key: (tr.dataset.key || "").trim(),
       label: tr.querySelector(".cl").value.trim(),
       detail: tr.querySelector(".cd").value.trim(),
       points: parseFloat(tr.querySelector(".cp").value) || 0,
     })).filter((c) => c.key || c.label || c.detail);
-    const used = new Set(rows.map((c) => c.key).filter(Boolean));
-    let n = 1;
-    rows.forEach((c) => {
-      if (c.key) return;
-      let k = `c${n++}`;
-      while (used.has(k)) k = `c${n++}`;
-      used.add(k); c.key = k;
+  }
+  function rowsToText(rows) {
+    return rows.map((c) => `${fmtPts(c.points)} | ${c.label} | ${c.detail}`).join("\n");
+  }
+  // Parse the text; keep each criterion's internal key when its label (or, failing
+  // that, its description) matches one already in the table/barème.
+  function parseRubText() {
+    const errors = [], out = [];
+    $("rubText").value.split(/\r?\n/).forEach((line, i) => {
+      if (!line.trim()) return;
+      let parts = line.includes("\t") ? line.split("\t") : line.split("|");
+      if (parts.length < 2) { errors.push(`linha ${i + 1}: falta "|"`); return; }
+      const pts = parseFloat(parts[0].trim().replace(",", "."));
+      if (!Number.isFinite(pts) || pts < 0) { errors.push(`linha ${i + 1}: "${parts[0].trim()}" não é um número de pontos`); return; }
+      const label = (parts[1] || "").trim();
+      const detail = parts.slice(2).join(line.includes("\t") ? " " : "|").trim();
+      if (!label) { errors.push(`linha ${i + 1}: falta o rótulo`); return; }
+      out.push({ key: "", label, detail, points: pts });
     });
+    // known criteria: what is in the table now + the saved barème (incl. its keys)
+    const known = [...tableRows(), ...CRIT.map((c) => ({ key: c.key, label: c.label, detail: c.detail || "" }))]
+      .filter((c) => c.key);
+    const norm = (t) => String(t || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const taken = new Set();
+    for (const c of out) {
+      const k = known.find((x) => !taken.has(x.key) && norm(x.label) === norm(c.label));
+      if (k) { c.key = k.key; taken.add(k.key); }
+    }
+    for (const c of out) {
+      if (c.key) continue;
+      const k = known.find((x) => !taken.has(x.key) && x.detail && norm(x.detail) === norm(c.detail));
+      if (k) { c.key = k.key; taken.add(k.key); }
+    }
+    const kept = out.filter((c) => c.key).length;
+    const fresh = out.filter((c) => !c.key).map((c) => c.label);
+    const seen = new Set();
+    const dropped = known.filter((x) => !taken.has(x.key) && !seen.has(x.key) && seen.add(x.key)).map((x) => x.label);
+    return { rows: out, errors, kept, fresh, dropped };
+  }
+  window.checkRubText = function () {
+    const r = parseRubText();
+    const tot = r.rows.reduce((a, c) => a + c.points, 0);
+    $("rubTotal").textContent = fmtScore(tot);
+    $("rubTextCheck").innerHTML = r.errors.length
+      ? `<span class="err">${r.errors.map(escapeHtml).join("<br>")}</span>`
+      : `${r.rows.length} critérios · ${r.kept} mantidos` +
+        (r.fresh.length ? ` · <b>novos:</b> ${r.fresh.map(escapeHtml).join(", ")}` : "") +
+        (r.dropped.length ? ` · <b>serão desativados:</b> ${r.dropped.map(escapeHtml).join(", ")}` : "");
+    return r;
+  };
+  function fillTable(rows) {
+    $("rubTable").querySelector("tbody").innerHTML = "";
+    for (const c of rows) addCrit(c);
+    if (!rows.length) addCrit();
+  }
+  window.rubMode = function (m) {
+    if (m === RUB_MODE) return;
+    if (m === "text") {
+      $("rubText").value = rowsToText(tableRows());
+      RUB_MODE = "text"; showRubMode(); checkRubText();
+      $("rubText").focus();
+    } else {
+      const r = checkRubText();
+      if (r.errors.length) return;            // fix the text first
+      fillTable(r.rows);
+      RUB_MODE = "table"; showRubMode(); updateRubTotal();
+    }
+  };
+
+  // ---- effect of the edited barème on this question's answers (nothing is saved) ----
+  window.rubEffect = function () {
+    let rows;
+    if (RUB_MODE === "text") { const r = checkRubText(); if (r.errors.length) return; rows = r.rows; }
+    else rows = tableRows();
+    const oldPts = Object.fromEntries(CRIT.map((c) => [c.key, Number(c.points) || 0]));
+    const newPts = Object.fromEntries(rows.filter((c) => c.key).map((c) => [c.key, c.points]));
+    const price = (pts, v) => Object.keys(pts).reduce((a, k) => a + (v && v[k] && v[k].met === true ? pts[k] : 0), 0);
+    const avg = (xs) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+    const f1 = (x) => fmtScore(Math.round(x * 100) / 100);
+    const pl = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const dec = { before: [], after: [], up: 0, down: 0 }, pen = { before: [], after: [], changed: 0 };
+    let noProp = 0;
+    const metCount = {}, base = {};
+    for (const it of ITEMS) {
+      const v = it.decision ? it.decision.criteria : (it.proposal && it.proposal.criteria);
+      if (v) for (const c of rows) {
+        if (!c.key) continue;
+        base[c.key] = (base[c.key] || 0) + 1;
+        if (v[c.key] && v[c.key].met === true) metCount[c.key] = (metCount[c.key] || 0) + 1;
+      }
+      if (it.decision) {
+        const now = Number(it.decision.score);
+        // keep the grader's manual adjustment (score ≠ sum of the criteria)
+        const est = Math.max(0, now + price(newPts, v) - price(oldPts, v));
+        dec.before.push(now); dec.after.push(est);
+        if (est > now + 1e-9) dec.up++; else if (est < now - 1e-9) dec.down++;
+      } else if (it.proposal) {
+        const b = price(oldPts, v), a = price(newPts, v);
+        pen.before.push(b); pen.after.push(a); if (Math.abs(a - b) > 1e-9) pen.changed++;
+      } else noProp++;
+    }
+    const oldMax = Object.values(oldPts).reduce((a, b) => a + b, 0), newMax = rows.reduce((a, c) => a + c.points, 0);
+    const pct = (k) => base[k] ? Math.round(100 * (metCount[k] || 0) / base[k]) + "%" : "—";
+    $("rubEffect").innerHTML =
+      `<b>Efeito nesta questão</b> (nada é salvo por este cálculo) · total ${f1(oldMax)} → ${f1(newMax)} pontos<br>` +
+      (dec.before.length
+        ? `Já corrigidas (${dec.before.length}): média ${f1(avg(dec.before))} → ${f1(avg(dec.after))}` +
+          ` · <span class="up">${pl(dec.up, "subiria", "subiriam")}</span> · <span class="down">${pl(dec.down, "desceria", "desceriam")}</span>` +
+          ` — <b>as notas dadas não mudam ao salvar</b>; é só a comparação (ajustes manuais mantidos;` +
+          ` critérios novos contam como não atendidos).<br>` : "Nenhuma resposta corrigida ainda.<br>") +
+      (pen.before.length
+        ? `Pendentes com proposta (${pen.before.length}): média ${f1(avg(pen.before))} → ${f1(avg(pen.after))}` +
+          ` · ${pl(pen.changed, "muda", "mudam")} — re-precificadas ao salvar.<br>` : "") +
+      (noProp ? `Pendentes sem proposta: ${noProp} (sem efeito).<br>` : "") +
+      `<table><thead><tr><th>critério</th><th>pontos</th><th>atendido</th></tr></thead><tbody>` +
+      rows.map((c) => `<tr><td>${escapeHtml(c.label)}${c.key ? "" : " <i>(novo)</i>"}</td><td>${f1(c.points)}</td>` +
+        `<td>${c.key ? pct(c.key) : "—"}</td></tr>`).join("") + `</tbody></table>` +
+      `<span class="hint">"atendido" = entre as respostas corrigidas (marcação do corretor) e as pendentes (proposta).</span>`;
+  };
+
+  function readRubric() {
+    // The criterion id is internal and not editable: an existing one is preserved
+    // (kept on the row); a new row gets a NEW unique id (position + a time stamp).
+    // Never a reused "c5": a deactivated criterion keeps its id in the database, and
+    // reusing it would let old proposals tick the new criterion.
+    // Rows with a label or detail are kept; fully-empty rows are dropped.
+    const rows = RUB_MODE === "text" ? parseRubText().rows : tableRows();
+    const stamp = Date.now().toString(36);
+    rows.forEach((c, i) => { if (!c.key) c.key = `c${i + 1}_${stamp}`; });
     return rows;
   }
   function updateRubTotal() {
@@ -886,6 +1055,9 @@
   }
 
   window.saveRubric = async function () {
+    if (RUB_MODE === "text" && checkRubText().errors.length) {
+      $("rubMsg").innerHTML = `<span class="err">Corrija as linhas indicadas antes de salvar.</span>`; return;
+    }
     const criteria = readRubric();
     const keys = new Set(criteria.map((c) => c.key));
     if (keys.size !== criteria.length) { $("rubMsg").innerHTML = `<span class="err">Chaves duplicadas.</span>`; return; }

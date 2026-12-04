@@ -83,6 +83,7 @@
       <div class="row navlinks">
         <a class="navbtn" href="./correcao.html">📝 Correção das provas e atividades</a>
         <a class="navbtn" href="#relatCard" id="relatLink">📄 Relatórios dos alunos</a>
+        <a class="navbtn" href="#notasCard" id="notasLink" style="display:none">📊 Notas</a>
         <a class="navbtn" href="./" target="_blank" rel="noopener">Página dos alunos ↗</a>
       </div>
       <div class="row">
@@ -95,6 +96,17 @@
     </div>
     <div id="msg"></div>
     <table class="qlist"><tbody id="quizRows"></tbody></table>
+  </div>
+
+  <!-- ===== grade sheet (teachers) ===== -->
+  <div class="card hidden" id="notasCard">
+    <h2>Notas</h2>
+    <p class="sub">Uma linha por aluno matriculado, uma coluna por prova e por atividade, com a nota real
+      de 0 a 100 — a mesma do relatório do aluno (base e arredondamento da correção; nas atividades sem
+      relatório, base = soma dos pontos de todas as questões). Célula vazia = não fez / sem caderno;
+      “incompleta” = ainda há resposta sem nota.</p>
+    <div class="row"><button class="status" id="notasBtn">Baixar CSV de notas</button></div>
+    <div id="notasMsg" class="hint" style="white-space:pre-wrap"></div>
   </div>
 
   <!-- ===== students' reports (staff view, no access code) ===== -->
@@ -314,6 +326,7 @@
         $("loggedIn").classList.add("hidden");
         $("loggedOut").classList.remove("hidden");
         $("relatCard").classList.add("hidden"); RELAT = null;
+        $("notasCard").classList.add("hidden");
         ROLE = null;
       }
       applyRoleUI();
@@ -351,6 +364,43 @@
     // ---------- students' reports (relatorios function, staff mode) ----------
     const RELAT_URL = "https://rftveyvbitiysymutdir.supabase.co/functions/v1/relatorios";
     var RELAT = null;                                   // { runs, students } (var: setAuthUI may run first)
+    // ---------- grade sheet CSV (correction function, teachers only) ----------
+    const CORR_URL = SUPABASE_URL + "/functions/v1/correction";
+    async function downloadGrades() {
+      const btn = $("notasBtn"), msg = $("notasMsg");
+      btn.disabled = true; msg.textContent = "Calculando as notas…";
+      try {
+        const token = await getValidToken();
+        let r, d = {};
+        try {
+          r = await fetch(CORR_URL, { method: "POST", headers: { "Content-Type": "application/json",
+            Authorization: "Bearer " + token }, body: JSON.stringify({ action: "gradesTable" }) });
+          d = await r.json().catch(() => ({}));
+        } catch { msg.textContent = "Falha de conexão."; return; }
+        if (!r.ok || !d.ok) { msg.textContent = d.message || d.error || "Não foi possível calcular as notas."; return; }
+        const q = (v) => { const t = v == null ? "" : String(v); return /[",;\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+        const head = ["matricula", "nome", ...d.runs.map((x) => `${x.title} (0-100)`)];
+        const lines = [head.map(q).join(",")];
+        for (const st of d.students) {
+          lines.push([st.matricula, st.nome, ...d.runs.map((x) => st.grades[x.id] ?? "")].map(q).join(","));
+        }
+        // BOM so accents open correctly in Excel
+        const blob = new Blob(["\ufeff" + lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `notas_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+        const inc = d.runs.filter((x) => d.students.some((st) => st.grades[x.id] === "incompleta")).map((x) => x.title);
+        const unl = d.runs.filter((x) => x.unlinked).map((x) => `${x.title}: ${x.unlinked}`);
+        msg.textContent = `✓ ${d.students.length} alunos × ${d.runs.length} documentos.` +
+          (inc.length ? `\nCorreção incompleta em: ${inc.join(", ")}.` : "") +
+          (unl.length ? `\nRespostas sem matrícula vinculada (fora do CSV) — ${unl.join(" · ")}.` : "") +
+          (d.skipped.length ? `\nSem nenhum aluno vinculado (fora do CSV): ${d.skipped.join(", ")}.` : "");
+      } finally { btn.disabled = false; }
+    }
+    $("notasBtn").addEventListener("click", downloadGrades);
+
     async function loadRelat() {
       syncRelat();
       $("relatMsg").textContent = "Carregando a lista de alunos…";
@@ -393,6 +443,8 @@
     function syncRelat() {
       const busy = PANELS.some((id) => !$(id).classList.contains("hidden"));
       $("relatCard").classList.toggle("hidden", busy || !ROLE);
+      $("notasCard").classList.toggle("hidden", busy || ROLE !== "teacher");
+      $("notasLink").style.display = ROLE === "teacher" ? "" : "none";
     }
     const panelWatch = new MutationObserver(syncRelat);
     for (const id of PANELS) panelWatch.observe($(id), { attributes: true, attributeFilter: ["class"] });

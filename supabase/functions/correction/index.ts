@@ -23,6 +23,7 @@
 //    { action:"publishReport",  runId, published, title?, notaBase? }    [teacher]
 //    { action:"linkStudent",    email, matricula }   quiz e-mail -> matrícula (reports) [teacher]
 //    { action:"history",        itemId }             every grade change of one answer (read-only)
+//    { action:"gradesTable" }   every enrolled student × every exam/activity, real grades 0–100 [teacher]
 //
 //  THE ONE RULE THAT SHAPES EVERYTHING: the grading model never emits a score.
 //  It reports which barème criteria an answer satisfies; points live in the
@@ -113,7 +114,8 @@ async function authStaff(
 
 // Monitors grade (queue, commit, history, export); preparing a correction
 // (runs, imports, barème) and publishing/linking reports is for teachers.
-const TEACHER_ACTIONS = new Set(["saveRun", "importFromQuiz", "saveRubric", "publishReport", "linkStudent"]);
+const TEACHER_ACTIONS = new Set(["saveRun", "importFromQuiz", "saveRubric", "publishReport", "linkStudent",
+                                 "gradesTable"]);
 
 // ---------- rate limiting (same DB-backed scheme as the quiz function) ----------
 // This endpoint runs with "Verify JWT" off, so it is publicly reachable and does
@@ -557,6 +559,82 @@ Deno.serve(async (req) => {
     return json({
       ok: true, run, questions: qs.map((q: any) => q.question_id), rows: cur,
     }, 200);
+  }
+
+  // ---------------- grade sheet (all students × all exams and activities) ----------------
+  // The SAME grade as the student report: per answer the latest accept/override not
+  // followed by a reopen; per student the sum over their answers (bonus included,
+  // unanswered questions = 0), / nota_base × 100 with the run's rounding, capped at 100.
+  // Runs without report settings use the report defaults (base = sum of the active
+  // criteria, rounding "round"). Student -> matrícula: report_students, plus
+  // student_emails for quiz answers (keyed by e-mail). Rows = the enrolled students
+  // (student_access, test accounts excluded). Cell: number, "incompleta" (an answer
+  // still has no grade) or null (no answer/booklet linked to this student).
+  if (action === "gradesTable") {
+    const [runs, rr, crit, items, links, emails, access] = await Promise.all([
+      rowsAll(`correction_runs?select=id,title,source,created_at&order=created_at.asc,id.asc`),
+      rowsAll(`report_runs?select=run_id,title,nota_base,grade_rounding&order=run_id`),
+      rowsAll(`correction_criteria?active=eq.true&select=run_id,points&order=id`),
+      rowsAll(`correction_items?select=id,run_id,student_key&order=id`),
+      rowsAll(`report_students?select=run_id,matricula,student_key&order=run_id,matricula`),
+      rowsAll(`student_emails?select=email,matricula&order=email`),
+      rowsAll(`student_access?active=eq.true&preview=eq.false&select=matricula,nome&order=matricula`),
+    ]);
+    const evs = await rowsAll(`correction_events?kind=in.(accept,override,reopen)` +
+                              `&select=item_id,kind,score&order=created_at.asc,id.asc`);
+    const dec = new Map<number, number>();   // item -> current human score
+    for (const e of evs) {
+      if (e.kind === "reopen") dec.delete(e.item_id); else dec.set(e.item_id, Number(e.score));
+    }
+    const settings = new Map(rr.map((r: any) => [r.run_id, r]));
+    const maxTotal = new Map<string, number>();
+    for (const c of crit) maxTotal.set(c.run_id, (maxTotal.get(c.run_id) || 0) + (Number(c.points) || 0));
+    const emailMat = new Map(emails.map((e: any) => [String(e.email).toLowerCase(), e.matricula]));
+    const keyMat = new Map<string, string>();   // run|student_key -> matrícula
+    for (const l of links) keyMat.set(`${l.run_id}|${l.student_key}`, l.matricula);
+    // run -> matrícula -> its answers
+    const byRun = new Map<string, Map<string, number[]>>();
+    const unlinked = new Map<string, Set<string>>();   // run -> student keys with no matrícula
+    for (const it of items) {
+      const mat = keyMat.get(`${it.run_id}|${it.student_key}`) ||
+                  emailMat.get(String(it.student_key).toLowerCase());
+      if (!mat) {
+        if (!unlinked.has(it.run_id)) unlinked.set(it.run_id, new Set());
+        unlinked.get(it.run_id)!.add(it.student_key);
+        continue;
+      }
+      if (!byRun.has(it.run_id)) byRun.set(it.run_id, new Map());
+      const m = byRun.get(it.run_id)!;
+      if (!m.has(mat)) m.set(mat, []);
+      m.get(mat)!.push(it.id);
+    }
+    const outRuns: any[] = [], skipped: string[] = [];
+    const grades: Record<string, Record<string, number | string>> = {};
+    for (const r of runs) {
+      const m = byRun.get(r.id);
+      const st: any = settings.get(r.id);
+      if (!m || !m.size) { skipped.push(st?.title || r.title); continue; }   // nobody linked (e.g. a test run)
+      const base = st ? Number(st.nota_base) : (maxTotal.get(r.id) || 0);
+      if (!(base > 0)) { skipped.push(st?.title || r.title); continue; }
+      const rounding = st?.grade_rounding === "ceil" ? "ceil" : "round";
+      outRuns.push({ id: r.id, title: st?.title || r.title, kind: r.source ? "atividade" : "prova",
+                     base, rounding, date: r.created_at, unlinked: unlinked.get(r.id)?.size || 0 });
+      for (const [mat, ids] of m) {
+        let g: number | string;
+        if (!ids.every((i) => dec.has(i))) g = "incompleta";
+        else {
+          const x = ids.reduce((s, i) => s + dec.get(i)!, 0) / base * 100;
+          g = Math.min(100, rounding === "ceil" ? Math.ceil(x - 1e-9) : Math.round(x));
+        }
+        (grades[mat] ||= {})[r.id] = g;
+      }
+    }
+    const known = new Set(access.map((a: any) => a.matricula));
+    const students = access.map((a: any) => ({ matricula: a.matricula, nome: a.nome, grades: grades[a.matricula] || {} }));
+    // linked to a run but not in the access list (should not happen; listed, not hidden)
+    for (const mat of Object.keys(grades)) if (!known.has(mat)) students.push({ matricula: mat, nome: "", grades: grades[mat] });
+    students.sort((a: any, b: any) => (a.nome || "~").localeCompare(b.nome || "~", "pt-BR"));
+    return json({ ok: true, runs: outRuns, skipped, students }, 200);
   }
 
   // ---------------- student reports ("Minhas correções") ----------------
