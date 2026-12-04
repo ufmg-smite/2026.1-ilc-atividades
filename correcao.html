@@ -158,7 +158,7 @@
       .imgtools button { padding:7px 11px; font-size:15px; }
       #panel { min-width:0; border-left:0; border-top:1px solid #dadce0; padding:10px 12px 90px;
                display:flex; flex-direction:column; }
-      #sectCrit { order:1; } #sectJustif { order:2; } #sectTransc { order:3; }   /* criteria first */
+      #sectTransc { order:3; }   /* comment/criteria keep the DOM order set per run type */
       #justif { height:6em; }
       #actbar { position:fixed; left:0; right:0; bottom:0; margin:0; z-index:30; background:#fff;
                 border-top:1px solid #dadce0; box-shadow:0 -2px 8px #0002;
@@ -243,7 +243,7 @@
     </div>
 
     <div class="sect" id="sectJustif">
-      <label>Justificativa <span class="hint">(e edita · Enter confirma · Shift+Enter quebra linha)</span>
+      <label><span id="justifTitle">Comentário</span> <span class="hint">(e edita · Enter confirma · Shift+Enter quebra linha)</span>
         <span class="hint" id="justifVis"></span></label>
       <textarea id="justif" rows="7"></textarea>
     </div>
@@ -255,7 +255,7 @@
 
     <!-- hidden by default: the transcription is read with "v" on the left; "t" opens this to edit it -->
     <div class="sect hidden" id="sectTransc">
-      <label>Transcrição <span class="hint">(t edita · Enter salva e re-avalia · g re-avalia)</span></label>
+      <label>Transcrição <span class="hint">(t edita · Enter salva)</span></label>
       <textarea id="transc" rows="6"></textarea>
     </div>
 
@@ -695,9 +695,15 @@
   window.onRunChange = async function () {
     RUN = $("runSel").value;
     const runInfo = (window.__runs || []).find((x) => x.id === RUN);
-    $("justifVis").innerHTML = runInfo && runInfo.source
+    const isActivity = !!(runInfo && runInfo.source);
+    $("justifVis").innerHTML = isActivity
       ? "· <b>não aparece</b> para o aluno (atividade)"
       : "· <b style=\"color:#b06000\">visível para o aluno</b> no relatório (prova)";
+    // Activities: the model's comment is read BEFORE the barème (it explains the proposal).
+    // Exams: the grader ticks the barème first, then writes the comment to the student.
+    $("justifTitle").textContent = isActivity ? "Comentário do modelo" : "Comentário ao aluno";
+    const jus = $("sectJustif"), crit = $("sectCrit");
+    if (isActivity) crit.before(jus); else crit.after(jus);
     const r = await api({ action: "getRubric", runId: RUN });
     if (!r.ok) { say(r.data.message || r.data.error || "Falha ao carregar.", "err"); return; }
     window.__rubric = r.data.questions || [];
