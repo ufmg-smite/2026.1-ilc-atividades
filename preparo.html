@@ -83,6 +83,7 @@
   <script>
     const SUPABASE_URL = "https://rftveyvbitiysymutdir.supabase.co";
     const PREP_URL = SUPABASE_URL + "/functions/v1/preparo";
+    const CORR_URL = SUPABASE_URL + "/functions/v1/correction";   // barème (saveRubric), shared with correcao.html
     // anon key is public by design (RLS denies data; it only signs users in)
     const SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJmdHZleXZiaXRpeXN5bXV0ZGlyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODYzNzczNjMsImV4cCI6MjEwMTk1MzM2M30.N1Pg5DV5S1vxx_fo6gKsYtGHoEN2xqRXEoBX58Avako";
   </script>
@@ -106,12 +107,15 @@
         <button class="tab" data-tab="turma">Turma</button>
         <button class="tab" data-tab="provas">Provas</button>
         <button class="tab soon" disabled title="em breve">Presença</button>
-        <button class="tab soon" disabled title="em breve">Gabaritos e relatórios</button>
+        <button class="tab" data-tab="gab">Gabaritos e relatórios</button>
         <button class="tab soon" disabled title="em breve">Notas e arquivo</button>
       </div>
     </div>
     <div id="msg" class="msg"></div>
   </div>
+
+  <!-- ===================== Gabaritos e relatórios (preparo-gabaritos.js) ===================== -->
+  <div id="pane-gab" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
 
   <!-- ===================== Provas ===================== -->
   <div id="pane-provas" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
@@ -212,12 +216,12 @@
       }
       clearSession(); location.reload();
     }
-    async function api(payload) {
+    async function api(payload, url) {
       const headers = { "Content-Type": "application/json" };
       const token = await getValidToken();
       if (token) headers.Authorization = "Bearer " + token;
       let res;
-      try { res = await fetch(PREP_URL, { method: "POST", headers, body: JSON.stringify(payload) }); }
+      try { res = await fetch(url || PREP_URL, { method: "POST", headers, body: JSON.stringify(payload) }); }
       catch { return { ok: false, status: 0, data: { error: "Falha de conexão com o servidor (a função `preparo` foi implantada?)." } }; }
       let data = {}; try { data = await res.json(); } catch {}
       return { ok: res.ok && data.ok !== false, status: res.status, data };
@@ -236,11 +240,13 @@
 
     // ---------- tabs ----------
     function showTab(t) {
-      if (!["turma", "provas"].includes(t)) t = "turma";
+      if (!["turma", "provas", "gab"].includes(t)) t = "turma";
       document.querySelectorAll(".tab[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
       $("pane-turma").classList.toggle("hidden", t !== "turma");
       $("pane-provas").classList.toggle("hidden", t !== "provas");
+      $("pane-gab").classList.toggle("hidden", t !== "gab");
       if (t === "provas") loadProvas();
+      if (t === "gab") loadGab();
       try { sessionStorage.setItem("ilc-preparo-tab", t); } catch {}
     }
     document.querySelectorAll(".tab[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -275,6 +281,7 @@
       ROSTER = r.data.roster || [];
       renderRoster();
       if (PROVAS && !$("pane-provas").classList.contains("hidden")) PROVAS.show();
+      if (GAB && !$("pane-gab").classList.contains("hidden")) GAB.show();
     }
 
     // =====================================================================
@@ -455,6 +462,18 @@
       } catch (e) { $("pane-provas").innerHTML = `<div class="card err">Falha ao carregar a aba Provas: ${esc(e.message)}</div>`; }
     }
 
+    // ---------- Gabaritos e relatórios tab (preparo-gabaritos.js, loaded on first use) ----------
+    let GAB = null, GAB_LINK = null;   // GAB_LINK: "#gab=<run>/<question>" from correcao.html
+    async function loadGab() {
+      try {
+        if (!GAB) {
+          GAB = await import("./preparo-gabaritos.js");
+          GAB.init({ api, apiCorr: (p) => api(p, CORR_URL), errOf, esc, pl, say, $, sem: () => SEM, root: $("pane-gab") });
+        }
+        if (SEM) { GAB.show(GAB_LINK); GAB_LINK = null; }
+      } catch (e) { $("pane-gab").innerHTML = `<div class="card err">Falha ao carregar a aba: ${esc(e.message)}</div>`; }
+    }
+
     // ---------- start ----------
     async function init() {
       captureHash();
@@ -469,8 +488,11 @@
       $("loggedOut").classList.add("hidden"); $("loggedIn").classList.remove("hidden");
       $("whoEmail").textContent = r.data.email;
       let t = "turma"; try { t = sessionStorage.getItem("ilc-preparo-tab") || t; } catch {}
+      const link = location.hash.match(/^#gab=([a-z0-9-]+)(?:\/([A-Za-z0-9_-]+))?$/);
+      if (link) { t = "gab"; GAB_LINK = { run: link[1], q: link[2] || null }; history.replaceState(null, "", location.pathname); }
       showTab(t);
       await loadSemesters();
+      if (t === "gab") loadGab();
     }
     init();
   })();

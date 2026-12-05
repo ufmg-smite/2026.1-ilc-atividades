@@ -21,7 +21,7 @@
 //    { action:"saveProposal",   itemId, criteria, justification, model }   [teacher] local-AI pre-correction
 //    { action:"exportRows",     runId }
 //    { action:"reportStatus",   runId }        student report: state, links, progress
-//    { action:"publishReport",  runId, published, title?, notaBase? }    [teacher]
+//    { action:"publishReport",  runId, published, title?, notaBase?, rounding? }  [teacher] (needs the skills table)
 //    { action:"linkStudent",    email, matricula }   quiz e-mail -> matrícula (reports) [teacher]
 //    { action:"history",        itemId }             every grade change of one answer (read-only)
 //    { action:"gradesTable" }   every enrolled student × every exam/activity, real grades 0–100 [teacher]
@@ -752,9 +752,29 @@ Deno.serve(async (req) => {
       }
     }
 
+    // per question: gabarito written? skills table mapped? (preparo.html, "Gabaritos e relatórios")
+    const [cqs, rqs] = await Promise.all([
+      rows(`correction_questions?run_id=eq.${enc(runId)}&select=question_id,position&order=position`),
+      rows(`report_questions?run_id=eq.${enc(runId)}&select=question_id,numero,titulo,gabarito_html,feedback`),
+    ]);
+    const rqBy: Record<string, any> = {}; for (const r of rqs) rqBy[r.question_id] = r;
+    const qstat = cqs.map((q: any) => {
+      const r = rqBy[q.question_id];
+      return { id: q.question_id, titulo: r ? r.titulo : "", gabarito: !!(r && String(r.gabarito_html || "").trim()),
+               skills: !!(r && r.feedback && Array.isArray(r.feedback.skills) && r.feedback.skills.length) };
+    });
+
     if (action === "publishReport") {
       const published = p.published === true;
-      const existing = (await rows(`report_runs?run_id=eq.${enc(runId)}&select=run_id`))[0];
+      const existing = (await rows(`report_runs?run_id=eq.${enc(runId)}&select=run_id,published`))[0];
+      // Decided 05/12/2026: a report is published only with its skills table (competências ->
+      // criteria -> exercises); without it the student gets the cryptic raw-criteria list.
+      // Reports already public keep working (hide / rename / base) as before.
+      const noSkills = qstat.filter((q) => !q.skills).map((q) => q.id);
+      if (published && !(existing && existing.published) && noSkills.length) {
+        return json({ error: "sem_competencias", message: `Falta a tabela de competências em: ${noSkills.join(", ")}. ` +
+          `Preencha em Preparação › Gabaritos e relatórios.` }, 400);
+      }
       const body: any = { run_id: runId, published, published_by: who.email, published_at: new Date().toISOString() };
       if (!existing || p.title) body.title = String(p.title || run.title).slice(0, 200);
       if (!existing || p.notaBase !== undefined) {
@@ -762,6 +782,7 @@ Deno.serve(async (req) => {
         if (!(nb > 0)) return json({ error: "Nota base inválida" }, 400);
         body.nota_base = nb;
       }
+      if (p.rounding === "round" || p.rounding === "ceil") body.grade_rounding = p.rounding;
       const res = await db(`report_runs?on_conflict=run_id`, {
         method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
         body: JSON.stringify(body),
@@ -791,7 +812,13 @@ Deno.serve(async (req) => {
     return json({
       ok: true,
       report: rr ? { title: rr.title, notaBase: Number(rr.nota_base), published: !!rr.published,
+                     rounding: rr.grade_rounding === "ceil" ? "ceil" : "round",
                      by: pubName, at: rr.published_at || null } : null,
+      questions: qstat,
+      // "ver como o aluno": the students already linked (matrícula + name of the answer)
+      linkedStudents: (await rowsAll(`report_students?run_id=eq.${enc(runId)}&select=matricula,student_key&order=matricula`))
+        .map((r: any) => ({ matricula: r.matricula, name: students[r.student_key] || r.student_key }))
+        .sort((a: any, b: any) => String(a.name).localeCompare(String(b.name), "pt-BR")),
       defaults: { title: run.title, notaBase: maxTotal },
       items: items.length, graded, students: keys.length,
       linked: keys.filter((k) => linked.has(k) || map[k]).length,   // linked now or at the next publish
@@ -801,10 +828,6 @@ Deno.serve(async (req) => {
     }, 200);
   }
 
-  // A quiz e-mail the roster does not know (personal Gmail, typo...): staff give the
-  // matrícula once; it is checked against student_access and reused by every report.
-  // Every grade change of one answer, oldest first (accept / override / reopen),
-  // with the grader's first name and the criteria met — read-only, any staff.
   // ---------------- page replacement ----------------
   if (action === "replacePage" || action === "restorePage") {
     const itemId = Number(p.itemId), idx = Number(p.index);
@@ -887,6 +910,8 @@ Deno.serve(async (req) => {
     }, 200);
   }
 
+  // Every grade change of one answer, oldest first (accept / override / reopen),
+  // with the grader's first name and the criteria met — read-only, any staff.
   if (action === "history") {
     const itemId = Number(p.itemId);
     if (!Number.isInteger(itemId) || itemId <= 0) return json({ error: "itemId inválido" }, 400);
@@ -913,6 +938,8 @@ Deno.serve(async (req) => {
     }, 200);
   }
 
+  // A quiz e-mail the roster does not know (personal Gmail, typo...): staff give the
+  // matrícula once; it is checked against student_access and reused by every report.
   if (action === "linkStudent") {
     const email = String(p.email || "").toLowerCase().trim();
     const mat = String(p.matricula || "").replace(/\D/g, "");

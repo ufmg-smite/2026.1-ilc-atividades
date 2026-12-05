@@ -7,6 +7,12 @@
 //  TEACHERS ONLY. Separate from `correction` on purpose: a bug while preparing
 //  a semester must never break a correction in progress.
 //
+//  Phase 1: exams (model, scans, booklets, identities, release) — see preparo-provas.js.
+//  Phase 3: "Gabaritos e relatórios" — per question: statement, gabarito (Markdown +
+//  LaTeX), grading notes, competência of each barème criterion (the barème itself is
+//  saved through the `correction` function's saveRubric), bonus, "para ir além"; the
+//  semester's skills catalog (supabase/gabaritos.sql).
+//
 //  Deploy with "Verify JWT" OFF (it does its own Google-session auth, exactly
 //  like `correction`). Run supabase/preparo.sql first.
 //  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected automatically.
@@ -194,6 +200,33 @@ async function patchLayout(runId: string, body: any, who: string) {
     method: "PATCH", headers: { Prefer: "return=minimal" },
     body: JSON.stringify({ ...body, updated_at: new Date().toISOString(), updated_by: who }),
   });
+}
+
+
+// ---------- phase 3: gabaritos, skills ----------
+// Exercises: [["02", [1, 2]], ["@ilc-atividade14", [3]]] — list id + exercise numbers.
+function cleanEx(x: unknown): [string, number[]][] {
+  if (!Array.isArray(x)) return [];
+  const out: [string, number[]][] = [];
+  for (const e of x.slice(0, 40)) {
+    if (!Array.isArray(e) || e.length !== 2) continue;
+    const l = String(e[0] || "").trim().slice(0, 60);
+    if (!/^(@[a-z0-9-]{1,60}|[A-Za-z0-9]{1,8})$/.test(l) || !Array.isArray(e[1])) continue;
+    const ns = [...new Set(e[1].map(Number).filter((n: number) => Number.isInteger(n) && n > 0 && n < 1000))].slice(0, 60);
+    if (ns.length) out.push([l, ns as number[]]);
+  }
+  return out;
+}
+const SKILL_RE = /^[a-z0-9_-]{1,40}$/;
+const ASSET_TYPES: Record<string, string> = { svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+// The current decision of each answer (last accept/override not followed by a reopen).
+async function currentDecisions(runId: string, qid: string) {
+  const evs = await rowsAll(`correction_events?select=item_id,kind,score,criteria,justification,correction_items!inner(run_id,question_id)` +
+    `&correction_items.run_id=eq.${enc(runId)}&correction_items.question_id=eq.${enc(qid)}` +
+    `&kind=in.(accept,override,reopen)&order=created_at.asc`);
+  const cur: Record<string, any> = {};
+  for (const e of evs) { if (e.kind === "reopen") delete cur[e.item_id]; else cur[e.item_id] = e; }
+  return cur;
 }
 
 // ---------- validation ----------
@@ -680,6 +713,236 @@ Deno.serve(async (req) => {
         body: JSON.stringify({ available: true }) });
       await patchLayout(runId, { released_at: new Date().toISOString(), released_by: who.email }, who.email);
       return json({ ok: true, items: items.length, booklets: fin.booklets.length }, 200);
+    }
+
+
+    // =================== phase 3: gabaritos e relatórios ===================
+    // Every correction (exams and activities) with how far its report is prepared.
+    if (action === "gabRuns") {
+      const [runs, qs, crit, rq, rr] = await Promise.all([
+        rowsAll(`correction_runs?select=id,title,source,archived,available,created_at&order=created_at.desc`),
+        rowsAll(`correction_questions?select=run_id,question_id&order=run_id`),
+        rowsAll(`correction_criteria?active=eq.true&select=run_id,question_id&order=run_id`),
+        rowsAll(`report_questions?select=run_id,question_id,gabarito_html,feedback&order=run_id`),
+        rowsAll(`report_runs?select=run_id,published,nota_base,grade_rounding&order=run_id`),
+      ]);
+      const by = (list: any[]) => { const m: Record<string, Set<string>> = {}; for (const r of list) (m[r.run_id] ??= new Set()).add(r.question_id); return m; };
+      const Q = by(qs), C = by(crit);
+      const G: Record<string, number> = {}, S: Record<string, number> = {};
+      for (const r of rq) {
+        if (String(r.gabarito_html || "").trim()) G[r.run_id] = (G[r.run_id] || 0) + 1;
+        if (r.feedback && Array.isArray(r.feedback.skills) && r.feedback.skills.length) S[r.run_id] = (S[r.run_id] || 0) + 1;
+      }
+      const R: Record<string, any> = {}; for (const r of rr) R[r.run_id] = r;
+      return json({ ok: true, runs: runs.map((r: any) => ({
+        id: r.id, title: r.title, kind: r.source ? "atividade" : "prova", archived: !!r.archived,
+        available: r.available !== false, created_at: r.created_at,
+        questions: Q[r.id]?.size || 0, withBareme: C[r.id]?.size || 0, withGabarito: G[r.id] || 0, withSkills: S[r.id] || 0,
+        published: R[r.id] ? !!R[r.id].published : null,
+      })) }, 200);
+    }
+
+    // One correction, every question: statement, grading notes, barème, report row.
+    if (action === "gabRun") {
+      const runId = String(p.runId || "");
+      const run = RUN_RE.test(runId) ? (await rows(`correction_runs?id=eq.${enc(runId)}&select=id,title,source`))[0] : null;
+      if (!run) return json({ error: "Correção não encontrada" }, 404);
+      const [qs, crit, rq, rr, items] = await Promise.all([
+        rows(`correction_questions?run_id=eq.${enc(runId)}&select=question_id,position,prompt,reference,guidance&order=position`),
+        rowsAll(`correction_criteria?run_id=eq.${enc(runId)}&active=eq.true&select=question_id,key,label,detail,points,position&order=question_id,position`),
+        rows(`report_questions?run_id=eq.${enc(runId)}&select=*`),
+        rows(`report_runs?run_id=eq.${enc(runId)}&select=*`),
+        rowsAll(`correction_items?run_id=eq.${enc(runId)}&select=question_id&order=question_id`),
+      ]);
+      const nItems: Record<string, number> = {};
+      for (const it of items) nItems[it.question_id] = (nItems[it.question_id] || 0) + 1;
+      const R: Record<string, any> = {}; for (const r of rq) R[r.question_id] = r;
+      return json({ ok: true, run: { id: run.id, title: run.title, kind: run.source ? "atividade" : "prova" },
+        report: rr[0] ? { title: rr[0].title, notaBase: Number(rr[0].nota_base), published: !!rr[0].published,
+                          rounding: rr[0].grade_rounding || "round" } : null,
+        questions: qs.map((q: any) => ({
+          id: q.question_id, position: q.position, prompt: q.prompt || "", reference: q.reference || "", guidance: q.guidance || "",
+          answers: nItems[q.question_id] || 0,
+          criteria: crit.filter((c: any) => c.question_id === q.question_id)
+            .map((c: any) => ({ key: c.key, label: c.label, detail: c.detail || "", points: Number(c.points) || 0 })),
+          report: R[q.question_id] ? { numero: R[q.question_id].numero, titulo: R[q.question_id].titulo,
+            gabarito: R[q.question_id].gabarito_html || "", feedback: R[q.question_id].feedback || null } : null,
+        })) }, 200);
+    }
+
+    // Graded answers of one question, anonymous: the "Atenção" helper (least met criterion +
+    // the graders' comments) and the barème effect preview. No names, no images.
+    if (action === "gabStats") {
+      const runId = String(p.runId || ""), qid = String(p.questionId || "");
+      if (!RUN_RE.test(runId) || !QID_RE.test(qid)) return json({ error: "Questão inválida" }, 400);
+      const [cur, items, props] = await Promise.all([
+        currentDecisions(runId, qid),
+        rowsAll(`correction_items?run_id=eq.${enc(runId)}&question_id=eq.${enc(qid)}&select=id&order=id`),
+        rowsAll(`correction_proposals?select=item_id,criteria,correction_items!inner(run_id,question_id)` +
+                `&correction_items.run_id=eq.${enc(runId)}&correction_items.question_id=eq.${enc(qid)}&order=created_at.asc`),
+      ]);
+      const prop: Record<string, any> = {}; for (const r of props) prop[r.item_id] = r.criteria;
+      return json({ ok: true, items: items.map((it: any) => {
+        const d = cur[it.id];
+        return { dec: d ? { score: Number(d.score), criteria: d.criteria || {}, comment: String(d.justification || "").slice(0, 600) } : null,
+                 prop: prop[it.id] || null };
+      }) }, 200);
+    }
+
+    // Save one question's report side (+ statement/notes). The skills table is rebuilt from
+    // the semester catalog: a COPY goes into report_questions.feedback.
+    if (action === "gabSave") {
+      const runId = String(p.runId || ""), qid = String(p.questionId || ""), sem = String(p.semester || "");
+      const run = RUN_RE.test(runId) ? (await rows(`correction_runs?id=eq.${enc(runId)}&select=id,source`))[0] : null;
+      if (!run || !QID_RE.test(qid)) return json({ error: "Questão inválida" }, 400);
+      const titulo = clean(p.titulo, 200);
+      const numero = Number(p.numero);
+      if (!titulo) return json({ error: "Título obrigatório" }, 400);
+      if (!Number.isInteger(numero) || numero < 0 || numero > 999) return json({ error: "Número inválido" }, 400);
+      const gab = String(p.gabarito ?? "");
+      if (gab.length > 60000) return json({ error: "Gabarito muito longo" }, 400);
+      const q = (await rows(`correction_questions?run_id=eq.${enc(runId)}&question_id=eq.${enc(qid)}&select=question_id,position`))[0];
+      if (!q) return json({ error: "Questão não encontrada" }, 404);
+      const qPatch: any = { guidance: String(p.guidance ?? "").slice(0, 8000), reference: String(p.reference ?? "").slice(0, 20000) };
+      if (!run.source) qPatch.prompt = String(p.enunciado ?? "").slice(0, 20000);   // activities: the quiz owns the statement
+      const u1 = await db(`correction_questions?run_id=eq.${enc(runId)}&question_id=eq.${enc(qid)}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(qPatch) });
+      if (!u1.ok) return json({ error: "Falha ao salvar o enunciado", detail: (await u1.text()).slice(0, 200) }, 500);
+
+      // competência of each active criterion: skill id | "redacao" | ""
+      const crit = await rows(`correction_criteria?run_id=eq.${enc(runId)}&question_id=eq.${enc(qid)}&active=eq.true&select=key,position&order=position`);
+      const choice: Record<string, string> = p.critSkills && typeof p.critSkills === "object" ? p.critSkills : {};
+      const old = ((await rows(`report_questions?run_id=eq.${enc(runId)}&question_id=eq.${enc(qid)}&select=feedback`))[0] || {}).feedback || {};
+      const cat: Record<string, any> = {};
+      if (SEMESTER_RE.test(sem)) for (const k of await rows(`skills?semester=eq.${enc(sem)}&select=id,nome,ex`)) cat[k.id] = k;
+      const oldSk: Record<string, any> = {}; for (const k of (old.skills || [])) oldSk[k.id] = k;
+      const skills: any[] = [], clareza: string[] = [];
+      for (const c of crit) {
+        const v = String(choice[c.key] || "");
+        if (v === "redacao") { clareza.push(c.key); continue; }
+        if (!v) continue;
+        const src = cat[v] || oldSk[v];
+        if (!src) return json({ error: `Competência desconhecida: ${v}` }, 400);
+        let sk = skills.find((x) => x.id === v);
+        if (!sk) { sk = { id: v, nome: src.nome, crit: [], ex: cleanEx(src.ex) }; skills.push(sk); }
+        sk.crit.push(c.key);
+      }
+      const feedback: any = { skills, clareza };
+      const alem = cleanEx(p.alem);
+      if (alem.length) feedback.alem = alem;
+      if (p.bonus === true) feedback.bonus = true;
+      const u2 = await db(`report_questions?on_conflict=run_id,question_id`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ run_id: runId, question_id: qid, numero, titulo, gabarito_html: gab.trim() ? gab : null,
+                               feedback, updated_at: new Date().toISOString(), updated_by: who.email }) });
+      if (!u2.ok) return json({ error: "Falha ao salvar o gabarito", detail: (await u2.text()).slice(0, 200) }, 500);
+      return json({ ok: true, feedback }, 200);
+    }
+
+    // Images of the gabaritos (trees, circuits): relatorios/<run>/<name>, referenced as
+    // {{asset:relatorios/<run>/<name>}} — the report signs them for the student.
+    if (action === "gabAsset") {
+      const runId = String(p.runId || "");
+      if (!RUN_RE.test(runId)) return json({ error: "Correção inválida" }, 400);
+      const m = String(p.name || "").toLowerCase().match(/^(.*?)\.([a-z]+)$/);
+      const type = m ? ASSET_TYPES[m[2]] : undefined;
+      if (!m || !type) return json({ error: "Use SVG, PNG, JPG ou WebP" }, 400);
+      const base = m[1].normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "figura";
+      const bytes = b64(p.dataBase64);
+      if (!bytes || !bytes.length) return json({ error: "Arquivo inválido" }, 400);
+      if (bytes.length > 2_000_000) return json({ error: "Imagem muito grande (máx. 2 MB)" }, 413);
+      const path = `relatorios/${runId}/${base}.${m[2] === "jpeg" ? "jpg" : m[2]}`;
+      const up = await storage(`object/${BUCKET}/${path}`, {
+        method: "POST", headers: { "Content-Type": type, "x-upsert": "true" }, body: bytes });
+      if (!up.ok) return json({ error: "Falha ao enviar", detail: (await up.text()).slice(0, 200) }, 500);
+      return json({ ok: true, path, url: (await signPaths([path]))[path] || null }, 200);
+    }
+    if (action === "gabSign") {
+      const paths = (Array.isArray(p.paths) ? p.paths : []).map(String)
+        .filter((x: string) => /^relatorios\/[A-Za-z0-9_\-./]+$/.test(x) && !x.includes("..")).slice(0, 200);
+      return json({ ok: true, urls: await signPaths(paths) }, 200);
+    }
+
+    // Every question of every correction (to copy a gabarito / barème from).
+    if (action === "gabLibrary") {
+      const [runs, qs, rq, crit] = await Promise.all([
+        rowsAll(`correction_runs?select=id,title,created_at&order=created_at.desc`),
+        rowsAll(`correction_questions?select=run_id,question_id,position&order=run_id`),
+        rowsAll(`report_questions?select=run_id,question_id,titulo,numero,gabarito_html&order=run_id`),
+        rowsAll(`correction_criteria?active=eq.true&select=run_id,question_id&order=run_id`),
+      ]);
+      const R: Record<string, any> = {}; for (const r of rq) R[`${r.run_id}|${r.question_id}`] = r;
+      const nC: Record<string, number> = {}; for (const c of crit) nC[`${c.run_id}|${c.question_id}`] = (nC[`${c.run_id}|${c.question_id}`] || 0) + 1;
+      const T: Record<string, any> = {}; for (const r of runs) T[r.id] = r;
+      return json({ ok: true, questions: qs.filter((q: any) => T[q.run_id]).map((q: any) => {
+        const k = `${q.run_id}|${q.question_id}`, r = R[k];
+        return { runId: q.run_id, runTitle: T[q.run_id].title, at: T[q.run_id].created_at, id: q.question_id, position: q.position,
+                 titulo: r ? r.titulo : "", numero: r ? r.numero : null, hasGab: !!(r && String(r.gabarito_html || "").trim()), nCrit: nC[k] || 0 };
+      }) }, 200);
+    }
+
+    // ---- the semester's skills catalog ----
+    if (action === "skillsGet") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      const list = await rows(`skills?semester=eq.${enc(sem)}&select=id,nome,ex,position,archived&order=position`);
+      return json({ ok: true, skills: list }, 200);
+    }
+    // First fill: every skill already used in a report (name + exercise list of the most
+    // recent report that uses it), in order of first use. Only into an empty catalog.
+    if (action === "skillsImport") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      if ((await rows(`skills?semester=eq.${enc(sem)}&select=id&limit=1`)).length) {
+        return json({ error: "O catálogo deste semestre já tem competências." }, 409);
+      }
+      const [rr, rq] = await Promise.all([
+        rowsAll(`report_runs?select=run_id,created_at&order=created_at.asc`),
+        rowsAll(`report_questions?select=run_id,question_id,numero,feedback&order=run_id`),
+      ]);
+      const order: Record<string, number> = {}; rr.forEach((r: any, i: number) => { order[r.run_id] = i; });
+      rq.sort((a: any, b: any) => (order[a.run_id] ?? 1e9) - (order[b.run_id] ?? 1e9) || (a.numero || 0) - (b.numero || 0));
+      const out = new Map<string, any>();
+      for (const q of rq) for (const k of (q.feedback?.skills || [])) {
+        if (!SKILL_RE.test(String(k.id || ""))) continue;
+        const prev = out.get(k.id);
+        out.set(k.id, { semester: sem, id: k.id, nome: clean(k.nome, 200) || k.id, ex: cleanEx(k.ex),
+                        position: prev ? prev.position : out.size, archived: false,
+                        updated_at: new Date().toISOString(), updated_by: who.email });
+      }
+      const body = [...out.values()];
+      if (body.length) {
+        const r = await db(`skills`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(body) });
+        if (!r.ok) return json({ error: "Falha ao importar", detail: (await r.text()).slice(0, 200) }, 500);
+      }
+      return json({ ok: true, imported: body.length }, 200);
+    }
+    // Save the whole catalog (order = list order). Missing ids are archived, never deleted.
+    if (action === "skillsSave") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      const list = Array.isArray(p.skills) ? p.skills.slice(0, 300) : [];
+      const seen = new Set<string>(), body: any[] = [];
+      for (const k of list) {
+        const id = String(k.id || "").trim();
+        if (!SKILL_RE.test(id)) return json({ error: `Identificador inválido: "${id}" (letras minúsculas, números, - e _)` }, 400);
+        if (seen.has(id)) return json({ error: `Identificador repetido: ${id}` }, 400);
+        seen.add(id);
+        const nome = clean(k.nome, 200);
+        if (!nome) return json({ error: `Falta o nome de ${id}` }, 400);
+        body.push({ semester: sem, id, nome, ex: cleanEx(k.ex), position: body.length, archived: k.archived === true,
+                    updated_at: new Date().toISOString(), updated_by: who.email });
+      }
+      for (const old of await rows(`skills?semester=eq.${enc(sem)}&select=id,nome,ex,archived`)) {
+        if (!seen.has(old.id)) body.push({ semester: sem, id: old.id, nome: old.nome, ex: old.ex, position: body.length, archived: true,
+                                           updated_at: new Date().toISOString(), updated_by: who.email });
+      }
+      if (body.length) {
+        const r = await db(`skills?on_conflict=semester,id`, {
+          method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(body) });
+        if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
+      }
+      return json({ ok: true, saved: body.length }, 200);
     }
 
     return json({ error: "Ação desconhecida" }, 400);

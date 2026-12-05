@@ -2351,8 +2351,10 @@
         if (q.gabaritoHtml) {
           const g = el("div", "rp-gab"); g.appendChild(el("h3", null, "Gabarito"));
           const body = el("div");
-          // exams: HTML (with figures); activities: Markdown + LaTeX, like the statements
-          body.innerHTML = quiz ? rich(q.gabaritoHtml) : window.DOMPurify ? DOMPurify.sanitize(q.gabaritoHtml) : "";
+          // activities: Markdown + LaTeX, like the statements; exams: the older ones are HTML (with
+          // figures), the ones written in preparo.html Markdown + LaTeX
+          body.innerHTML = quiz || !/^\s*</.test(q.gabaritoHtml) ? rich(q.gabaritoHtml)
+                         : window.DOMPurify ? DOMPurify.sanitize(q.gabaritoHtml) : "";
           g.appendChild(body); c.appendChild(g);
           // the "Atenção:" paragraph (activities: *Atenção:*, exams: <b>Atenção:</b>) goes in its own yellow block, below the gabarito
           for (const par of [...body.querySelectorAll("p")]) {

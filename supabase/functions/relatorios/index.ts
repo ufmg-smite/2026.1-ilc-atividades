@@ -366,9 +366,12 @@ function skillTable(questions: any[], critRate: Record<string, Record<string, [n
     }
     // the presentation criteria no skill claims ("Justificativa clara", "Redação clara", ...);
     // older runs: c6 when nothing else matches
+    // Saved from preparo.html: `clareza` lists them explicitly (menu "Redação / justificativa").
     const mapped = new Set((fb.skills || []).flatMap((sk: any) => sk.crit));
-    const clar = q.criteria.filter((c: any) => CLARITY.has(c.label) && !mapped.has(c.key));
-    if (!clar.length && byKey["c6"] && !mapped.has("c6")) clar.push(byKey["c6"]);
+    const clar = Array.isArray(fb.clareza)
+      ? q.criteria.filter((c: any) => fb.clareza.includes(c.key) && !mapped.has(c.key))
+      : q.criteria.filter((c: any) => CLARITY.has(c.label) && !mapped.has(c.key));
+    if (!Array.isArray(fb.clareza) && !clar.length && byKey["c6"] && !mapped.has("c6")) clar.push(byKey["c6"]);
     if (!q.missing) for (const c of clar) { c6.possible += c.pts; if (c.met) c6.earned += c.pts; }
   }
   const all = [...skills.values(), ...(c6.possible ? [c6] : [])];

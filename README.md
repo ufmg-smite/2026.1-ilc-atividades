@@ -40,6 +40,7 @@ the last version counts.
 | `exam-engine.js`, `exam-worker.js` | Scanned exams, in the browser: page identification against the clean PDF (OpenCV ORB + homography, `lib/opencv`), booklet grouping (sequence decoding), matrícula boxes read with `lib/digits` and matched to the roster (one-to-one assignment); enhanced WebP pages |
 | `lib/digits/`, `pipeline/train_digits.py` | Tiny handwritten-digit classifier (MLP, int8 weights, trained on MNIST only) and its training script |
 | `roster-pdf.js` | Parser of the official "Lista para Assinaturas" PDFs (pdf.js text layer) |
+| `preparo-gabaritos.js`, `supabase/gabaritos.sql` | "Gabaritos e relatórios" tab of `preparo.html`: per question statement, gabarito (Markdown + LaTeX, live preview in the report layout), the barème (the only editor — `correcao.html` links here) with a competência per criterion, bonus, "para ir além"; the semester's skills catalog (`skills`); "Baixar gabarito" print layout. A report is published only once every question has its skills table |
 | `supabase/preparo.sql`, `supabase/provas.sql`, `supabase/functions/preparo/` | `roster` and exam tables (`exam_layouts`, `scan_pages`, `exam_identity`) and their teacher-only Edge Function |
 | `pipeline/` | Local pipeline: preprocess, transcribe and pre-grade the scans offline |
 
