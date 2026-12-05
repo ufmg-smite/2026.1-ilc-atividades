@@ -32,8 +32,9 @@ the last version counts.
 | `admin.html` | Teacher control panel — open/close activities, author questions, download answers |
 | `supabase/` | Database schema and the Edge Function (`functions/submit`) |
 | `export.py` | Download an activity's answers to a CSV (run locally, standard-library Python) |
-| `correcao.html` | Grading page — review one question across all students, keyboard-driven |
+| `correcao.html` | Grading page — review one question across all students, keyboard-driven; "Substituir página" replaces an illegible page with a photo or file, aligned onto the stored page in the browser (`exam-worker.js` "align") and accepted only if it is the same sheet; exams: teachers only, activities: teachers and monitors |
 | `supabase/correction.sql` | Schema for the correction app (`correction_*` tables) |
+| `supabase/troca_pagina.sql` | `page_versions`: every page replacement (old and new storage path, who, when, alignment check); old images are kept and restorable |
 | `supabase/functions/correction/` | Edge Function serving the grading queue and the audit log |
 | `preparo.html` | Semester preparation (teachers only): class roster from the official PDFs (read in the browser with `lib/pdfjs`); exams tab (`preparo-provas.js`) |
 | `exam-engine.js`, `exam-worker.js` | Scanned exams, in the browser: page identification against the clean PDF (OpenCV ORB + homography, `lib/opencv`), booklet grouping (sequence decoding), matrícula boxes read with `lib/digits` and matched to the roster (one-to-one assignment); enhanced WebP pages |

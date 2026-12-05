@@ -130,6 +130,19 @@
     .modal input, .modal textarea { width:100%; padding:6px 7px; border:1px solid #dadce0;
                                     border-radius:5px; font:inherit; font-size:13px; }
     .modal input.pts { text-align:right; }
+    /* "Substituir página" */
+    .pgpick { display:flex; gap:8px; flex-wrap:wrap; margin:6px 0 12px; }
+    .pgpick button { background:#fff; color:#202124; border:2px solid #dadce0; padding:3px; text-align:center; font-size:11.5px; }
+    .pgpick button.on { border-color:#1a73e8; }
+    .pgpick img { display:block; height:110px; margin-bottom:2px; }
+    .rpcmp { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px; }
+    .rpcmp figure { margin:0; }
+    .rpcmp figcaption { font-size:11.5px; color:#5f6368; margin-bottom:3px; }
+    .rpcmp img { width:100%; border:1px solid #dadce0; background:#fff; display:block; }
+    .rpsrc { display:flex; gap:8px; flex-wrap:wrap; }
+    .rpsrc label.btn { display:inline-block; border-radius:6px; padding:7px 13px; font-size:13px; cursor:pointer;
+                       color:#1a73e8; background:#fff; border:1px solid #1a73e8; }
+    .rpsrc input[type=file] { display:none; }
     .rubmode { display:flex; gap:6px; margin:14px 0 8px; }
     .rubmode button.on { background:#1a73e8; color:#fff; }
     .rowtools { white-space:nowrap; }
@@ -230,6 +243,8 @@
       <button onclick="zoom(-0.2)" title="reduzir (−)">−</button>
       <button onclick="resetView()" title="ajustar (0)">⤢</button>
       <button id="viewToggle" onclick="toggleScanView()" title="ver transcrição (v)">Aa</button>
+      <button id="replBtn" onclick="openReplace()" title="substituir uma página ilegível (foto ou arquivo)"
+              style="display:none">Substituir página</button>
     </div>
     <div id="scanBody"></div>
   </div>
@@ -355,6 +370,30 @@
       na hora; nada é apagado.</p>
     <div id="repBody" style="font-size:13.5px;margin-top:10px">carregando…</div>
     <div id="repMsg" style="font-size:12.5px;margin-top:8px"></div>
+  </div>
+</div>
+
+<!-- ===== replace an illegible page (photo or file), checked against the current page ===== -->
+<div class="overlay hidden" id="replOv">
+  <div class="modal" style="max-width:860px" onclick="event.stopPropagation()">
+    <h2>Substituir página — <span id="rpWho"></span></h2>
+    <div id="rpPages"></div>
+    <div id="rpState" style="font-size:13px;margin-bottom:10px"></div>
+    <div class="rpsrc" id="rpSrc">
+      <label class="btn">Tirar foto<input type="file" accept="image/*" capture="environment" onchange="rpFile(this)"></label>
+      <label class="btn">Escolher arquivo<input type="file" accept="image/*,application/pdf" onchange="rpFile(this)"></label>
+    </div>
+    <p class="hint" style="margin:8px 0 0">A nova imagem é alinhada sobre a página atual e só é aceita se for
+      a mesma folha (pontos em comum e escrita coincidente). A imagem atual fica guardada; a nota não muda.</p>
+    <div id="rpMsg" style="font-size:13px;margin-top:10px"></div>
+    <div class="rpcmp hidden" id="rpCmp">
+      <figure><figcaption>Atual</figcaption><img id="rpOld" alt=""></figure>
+      <figure><figcaption>Nova (alinhada)</figcaption><img id="rpNew" alt=""></figure>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button class="ghost" onclick="closeReplace()">Fechar</button>
+      <button id="rpOk" class="hidden" onclick="confirmReplace()">Confirmar substituição</button>
+    </div>
   </div>
 </div>
 
@@ -540,7 +579,7 @@
   function say(text, cls) { const m = $("msg"); m.textContent = text || ""; m.className = cls || ""; }
 
   // ---------- state ----------
-  let RUN = null, QID = null, ITEMS = [], CRIT = [], QUESTION = null, IDX = 0;
+  let RUN = null, QID = null, ITEMS = [], CRIT = [], QUESTION = null, IDX = 0, CAN_REPLACE = false;
   let score = 0, met = {}, manual = false, dirty = false;
   let rot = 0, scale = 1, panX = 0, panY = 0;
   let SCAN_MODE = "image";   // "image" = scan, "text" = rendered transcription
@@ -601,6 +640,7 @@
   function renderScans() {
     const it = cur();
     const body = $("scanBody");
+    $("replBtn").style.display = CAN_REPLACE && it && (it.images || []).length ? "" : "none";
     if (!it) { body.innerHTML = ""; return; }
     if (SCAN_MODE === "text") {
       const txt = ($("transc").value || it.transcription || it.typedAnswer || "").trim();
@@ -813,6 +853,7 @@
     if (!r.ok) { say(r.data.message || r.data.error || "Falha ao carregar a fila.", "err"); return; }
     QUESTION = r.data.question; CRIT = r.data.criteria || []; ITEMS = r.data.items || [];
     GRADERS = r.data.graders || {};
+    CAN_REPLACE = r.data.canReplace === true;
     // Random order (default) avoids grading biases (alphabetical neighbours, the
     // last answers of a tired session...). It is a fixed shuffle per grader and
     // question: the same after a reload, different between graders, so people
@@ -915,7 +956,10 @@
     if (!r.ok) return;
     const byId = {};
     for (const it of r.data.items) byId[it.id] = it;
-    for (const it of ITEMS) if (byId[it.id]) it.images = byId[it.id].images;
+    for (const it of ITEMS) if (byId[it.id]) {
+      const n = byId[it.id];
+      it.images = n.images; it.pageIdx = n.pageIdx; it.replaced = n.replaced;
+    }
     signedAt = Date.now();
     renderScans();
   }
@@ -1328,6 +1372,10 @@
       if (e.key === "Escape" || e.key.toLowerCase() === "h") closeHistory();
       return;
     }
+    if (!$("replOv").classList.contains("hidden")) {
+      if (e.key === "Escape" && !RP.busy) closeReplace();
+      return;                                    // replace dialog owns the keyboard
+    }
     if (e.target && e.target.id === "searchBox") {  // the search box never commits a grade
       if (e.key === "Enter") {
         e.preventDefault();
@@ -1394,6 +1442,163 @@
   function normName(t) {
     return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
   }
+  // ---------- "Substituir página": photo/file -> aligned onto the current page ----------
+  // The browser does the work (exam-worker.js "align": ORB + RANSAC against the page
+  // already stored, then the same enhancement as the scans); the function only stores
+  // the result under a new path and keeps the old one (restorable).
+  const RP = { busy: false, k: 0, item: null, result: null, pool: null, gen: 0 };
+  const rpMsg = (html, cls) => { $("rpMsg").innerHTML = html; $("rpMsg").className = cls || ""; };
+  async function rpPool() {
+    if (!RP.pool) {
+      const E = await import("./exam-engine.js");
+      RP.pool = new E.Pool(new URL("./exam-worker.js", location.href).href, 1);
+    }
+    return RP.pool;
+  }
+  async function rgbaOf(source, maxSide) {       // Blob | ImageBitmap | canvas -> {w,h,rgba}
+    const bmp = source instanceof Blob ? await createImageBitmap(source) : source;
+    const f = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
+    const g = c.getContext("2d"); g.drawImage(bmp, 0, 0, c.width, c.height);
+    const d = g.getImageData(0, 0, c.width, c.height);
+    return { w: d.width, h: d.height, rgba: d.data.buffer };
+  }
+  function rpRender() {
+    const it = RP.item, n = it.images.length;
+    $("rpPages").innerHTML = n > 1
+      ? `<div class="hint">Qual página?</div><div class="pgpick">` + it.images.map((u, k) =>
+          `<button class="${k === RP.k ? "on" : ""}" onclick="rpPick(${k})"><img src="${escapeHtml(u)}" alt="">página ${k + 1}</button>`).join("") + `</div>`
+      : "";
+    const rep = (it.replaced || [])[RP.k];
+    $("rpState").innerHTML = rep
+      ? `Esta página já foi ${rep.restore ? "restaurada" : "substituída"} por ${escapeHtml(graderName(rep.by))} em
+         ${escapeHtml(new Date(rep.at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }))}` +
+        (rep.restore && !rep.canRestore ? " (imagem original)." : ".") +
+        (rep.canRestore ? ` <button class="ghost" style="padding:3px 8px;font-size:12px;margin-left:6px" onclick="restorePage()">Restaurar a anterior</button>` : "")
+      : "";
+  }
+  window.openReplace = function () {
+    const it = cur();
+    if (!it || !CAN_REPLACE || !(it.images || []).length || RP.busy) return;
+    RP.item = it; RP.k = 0; RP.result = null; RP.gen++;
+    $("rpWho").textContent = it.studentName || it.studentKey;
+    rpRender(); rpMsg("");
+    $("rpCmp").classList.add("hidden"); $("rpOk").classList.add("hidden");
+    $("replOv").classList.remove("hidden");
+  };
+  window.closeReplace = function () {
+    if (RP.busy) return;
+    RP.gen++; RP.result = null;
+    $("replOv").classList.add("hidden");
+    for (const i of $("rpSrc").querySelectorAll("input")) i.value = "";
+  };
+  window.rpPick = function (k) {
+    if (RP.busy) return;
+    RP.k = k; RP.result = null; RP.gen++;
+    $("rpCmp").classList.add("hidden"); $("rpOk").classList.add("hidden"); rpMsg("");
+    rpRender();
+  };
+  // Candidate images of a file: the photo itself, or every page of a PDF (up to 20).
+  async function* rpCandidates(file) {
+    if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+      const P = await import("./lib/pdfjs/pdf.min.mjs");
+      P.GlobalWorkerOptions.workerSrc = new URL("./lib/pdfjs/pdf.worker.min.mjs", location.href).href;
+      const doc = await P.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+      const n = Math.min(doc.numPages, 20);
+      for (let i = 1; i <= n; i++) {
+        const pg = await doc.getPage(i), v0 = pg.getViewport({ scale: 1 });
+        const v = pg.getViewport({ scale: Math.min(4, 3000 / Math.max(v0.width, v0.height)) });
+        const c = document.createElement("canvas"); c.width = Math.round(v.width); c.height = Math.round(v.height);
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+        await pg.render({ canvasContext: g, viewport: v }).promise;
+        yield { label: `página ${i} de ${doc.numPages}`, img: await rgbaOf(c, 3000) };
+      }
+      doc.destroy();
+    } else {
+      let img;
+      try { img = await rgbaOf(file, 3000); }
+      catch { throw new Error("formato de imagem não suportado (use JPG, PNG ou PDF)"); }
+      yield { label: "", img };
+    }
+  }
+  window.rpFile = async function (input) {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file || RP.busy) return;
+    const it = RP.item, k = RP.k, gen = ++RP.gen;
+    RP.busy = true; RP.result = null;
+    $("rpCmp").classList.add("hidden"); $("rpOk").classList.add("hidden");
+    try {
+      rpMsg("carregando a página atual…");
+      const orig = await (await fetch(it.images[k])).blob();
+      const pool = await rpPool();
+      let best = null;
+      for await (const c of rpCandidates(file)) {
+        rpMsg(`alinhando${c.label ? " " + c.label : ""}…`);
+        const o = await rgbaOf(orig, 99999);
+        const r = await pool.call(0, { cmd: "align", orig: o, photo: c.img }, [o.rgba, c.img.rgba]);
+        if (!r.ok) throw new Error(r.error || "falha no alinhamento");
+        if (!best || (r.pass && !best.pass) || (r.pass === best.pass && r.corr > best.corr)) best = { ...r, label: c.label };
+        if (gen !== RP.gen) return;
+      }
+      if (gen !== RP.gen) return;
+      if (!best || !best.pass) {
+        rpMsg(`Esta foto não parece ser esta página${best && best.why ? ` (${escapeHtml(best.why)})` : ""}.` +
+              `<div class="hint">pontos em comum: ${best ? best.inliers : 0} (mínimo 40) · ` +
+              `correlação da escrita: ${best ? best.corr.toFixed(2).replace(".", ",") : "—"} (mínimo 0,25)</div>`, "err");
+        return;
+      }
+      RP.result = best;
+      $("rpOld").src = it.images[k];
+      $("rpNew").src = URL.createObjectURL(best.image);
+      $("rpCmp").classList.remove("hidden"); $("rpOk").classList.remove("hidden");
+      rpMsg(`Alinhada${best.label ? ` (${escapeHtml(best.label)})` : ""}: ${best.inliers} pontos em comum, ` +
+            `correlação ${best.corr.toFixed(2).replace(".", ",")}. ` +
+            `<b>Confira que é a mesma folha deste aluno</b> — a mesma questão de outro aluno também pode passar no teste.`);
+    } catch (e) {
+      if (gen === RP.gen) rpMsg(escapeHtml(String(e && e.message || e)), "err");
+    } finally { RP.busy = false; }
+  };
+  async function rpApply(r, k) {                  // server answer -> local item + view
+    const it = RP.item;
+    it.images[k] = r.data.url || it.images[k];
+    (it.replaced = it.replaced || [])[k] = r.data.replaced;
+    if (r.data.transcriptionCleared) it.transcription = "";
+    if (it === cur()) { renderScans(); if (r.data.transcriptionCleared && !it.transcriptionEdited) $("transc").value = ""; }
+  }
+  window.confirmReplace = async function () {
+    const res = RP.result, it = RP.item, k = RP.k;
+    if (!res || RP.busy) return;
+    RP.busy = true; $("rpOk").classList.add("hidden");
+    try {
+      rpMsg("enviando…");
+      const b64 = await new Promise((ok, ko) => { const f = new FileReader();
+        f.onload = () => ok(String(f.result).split(",")[1]); f.onerror = ko; f.readAsDataURL(res.image); });
+      const r = await api({ action: "replacePage", itemId: it.id, index: (it.pageIdx || [])[k] ?? k,
+                            dataBase64: b64, inliers: res.inliers, corr: res.corr });
+      if (!r.ok) { rpMsg(escapeHtml(r.data.message || r.data.error || "Falha ao enviar."), "err"); $("rpOk").classList.remove("hidden"); return; }
+      await rpApply(r, k);
+      RP.result = null; $("rpCmp").classList.add("hidden");
+      rpRender();
+      rpMsg("Página substituída." + (r.data.transcriptionCleared ? " A transcrição antiga foi apagada (será refeita pela IA local, se usada)." : ""), "ok");
+      say("página substituída", "ok");
+    } finally { RP.busy = false; }
+  };
+  window.restorePage = async function () {
+    const it = RP.item, k = RP.k;
+    if (RP.busy || !confirm("Voltar para a imagem anterior desta página?")) return;
+    RP.busy = true;
+    try {
+      rpMsg("restaurando…");
+      const r = await api({ action: "restorePage", itemId: it.id, index: (it.pageIdx || [])[k] ?? k });
+      if (!r.ok) { rpMsg(escapeHtml(r.data.message || r.data.error || "Falha."), "err"); return; }
+      await rpApply(r, k);
+      $("rpCmp").classList.add("hidden"); $("rpOk").classList.add("hidden"); RP.result = null;
+      rpRender(); rpMsg("Imagem anterior restaurada.", "ok");
+    } finally { RP.busy = false; }
+  };
+
   window.openHistory = async function () {
     const it = cur();
     if (!it) return;

@@ -25,6 +25,9 @@
 //    { action:"linkStudent",    email, matricula }   quiz e-mail -> matrícula (reports) [teacher]
 //    { action:"history",        itemId }             every grade change of one answer (read-only)
 //    { action:"gradesTable" }   every enrolled student × every exam/activity, real grades 0–100 [teacher]
+//    { action:"replacePage",    itemId, index, dataBase64, inliers, corr }  new image for one page
+//    { action:"restorePage",    itemId, index }      back to the image before the last replacement
+//        (both: exams = teachers only; activities = teachers and monitors)
 //
 //  THE ONE RULE THAT SHAPES EVERYTHING: the grading model never emits a score.
 //  It reports which barème criteria an answer satisfies; points live in the
@@ -117,6 +120,18 @@ async function authStaff(
 // (runs, imports, barème) and publishing/linking reports is for teachers.
 const TEACHER_ACTIONS = new Set(["saveRun", "importFromQuiz", "saveRubric", "publishReport", "linkStudent",
                                  "gradesTable", "saveProposal"]);
+
+// "Substituir página": exams (runs prepared from scans, source null) only by teachers;
+// activities (imported from a quiz) by teachers and monitors. Decided 05/12.
+function mayReplacePages(who: { role: string }, run: any): boolean {
+  return !!run && (who.role === "teacher" || (run.source !== null && run.source !== undefined));
+}
+
+// <base>.webp | <base>.v3.webp -> <base>.v<n>.webp (a new object; the old one stays)
+function versionedPath(old: string, n: number): string {
+  const stem = old.replace(/\.[a-z0-9]+$/i, "").replace(/\.v\d+$/, "");
+  return `${stem}.v${n}.webp`;
+}
 
 // ---------- rate limiting (same DB-backed scheme as the quiz function) ----------
 // This endpoint runs with "Verify JWT" off, so it is publicly reachable and does
@@ -425,6 +440,16 @@ Deno.serve(async (req) => {
     const evs = await rows(
       `correction_events?select=item_id,kind,score,justification,criteria,actor_email,created_at,${base}`,
     );
+    // replaced pages (table missing = none): the latest row per page says who and when
+    const pvs = await rows(`page_versions?select=item_id,idx,by_email,at,restore,new_path,` +
+                           base.replace("order=created_at.asc", "order=at.asc"));
+    const lastPv: Record<string, any> = {}, madeBy: Record<string, boolean> = {};
+    for (const r of pvs) {
+      lastPv[`${r.item_id}:${r.idx}`] = r;
+      if (!r.restore) madeBy[`${r.item_id}:${r.idx}:${r.new_path}`] = true;   // restorable images
+    }
+    const run = (await rows(`correction_runs?id=eq.${enc(runId)}&select=source`))[0];
+    const canReplace = mayReplacePages(who, run);
     const lastProp: Record<string, any> = {};
     for (const r of props) lastProp[r.item_id] = r;
     const lastEv: Record<string, any> = {};
@@ -456,10 +481,19 @@ Deno.serve(async (req) => {
       const prop = lastProp[i.id] || null;
       const ev = lastEv[i.id] || null;
       const priced = priceProposal(prop?.criteria || {}, defs);
+      const paths: string[] = i.image_paths || [];
+      const shown = paths.map((_, k) => k).filter((k) => byPath[paths[k]]);
       return {
         id: i.id,
         studentKey: i.student_key, studentName: i.student_name, studentEmail: i.student_email,
-        images: (i.image_paths || []).map((path: string) => byPath[path]).filter(Boolean),
+        images: shown.map((k) => byPath[paths[k]]),
+        pageIdx: shown,   // position of each shown image in image_paths (for replacePage)
+        replaced: shown.map((k) => {
+          const v = lastPv[`${i.id}:${k}`];
+          return v && v.new_path === paths[k]
+            ? { by: v.by_email, at: v.at, restore: v.restore === true, canRestore: !!madeBy[`${i.id}:${k}:${paths[k]}`] }
+            : null;
+        }),
         typedAnswer: i.typed_answer, transcription: i.transcription,
         transcriptionEdited: i.transcription_edited, clusterKey: i.cluster_key,
         // proposal: re-priced against the CURRENT barème on every load
@@ -486,7 +520,7 @@ Deno.serve(async (req) => {
     }
     const graders: Record<string, string> = {};
     for (const st of await rows(`staff?select=email,name`)) graders[String(st.email).toLowerCase()] = st.name || "";
-    return json({ ok: true, question: q, criteria: defs, items: out, graders }, 200);
+    return json({ ok: true, question: q, criteria: defs, items: out, graders, canReplace }, 200);
   }
 
   // ---------------- decisions (append-only) ----------------
@@ -771,6 +805,88 @@ Deno.serve(async (req) => {
   // matrícula once; it is checked against student_access and reused by every report.
   // Every grade change of one answer, oldest first (accept / override / reopen),
   // with the grader's first name and the criteria met — read-only, any staff.
+  // ---------------- page replacement ----------------
+  if (action === "replacePage" || action === "restorePage") {
+    const itemId = Number(p.itemId), idx = Number(p.index);
+    if (!Number.isInteger(itemId) || itemId <= 0 || !Number.isInteger(idx) || idx < 0) {
+      return json({ error: "Página inválida" }, 400);
+    }
+    const it = (await rows(`correction_items?id=eq.${itemId}&select=id,run_id,image_paths,transcription_edited`))[0];
+    if (!it) return json({ error: "Resposta não encontrada" }, 404);
+    const run = (await rows(`correction_runs?id=eq.${enc(it.run_id)}&select=source`))[0];
+    if (!mayReplacePages(who, run)) {
+      return json({ error: "forbidden", message: "Em provas, só docentes substituem páginas." }, 403);
+    }
+    const paths: string[] = Array.isArray(it.image_paths) ? [...it.image_paths] : [];
+    if (idx >= paths.length) return json({ error: "Página inválida" }, 400);
+    const cur = paths[idx];
+    const hist = await rows(`page_versions?item_id=eq.${itemId}&idx=eq.${idx}&select=old_path,new_path,restore&order=at.asc`);
+    // the replacement that produced an image (restores excluded: "Restaurar" walks back to the original)
+    const madeFrom = (path: string) => hist.filter((h: any) => !h.restore && h.new_path === path).pop();
+
+    let next = "", inliers: number | null = null, corr: number | null = null;
+    if (action === "replacePage") {
+      const bytes = (() => {
+        try { return Uint8Array.from(atob(String(p.dataBase64 || "")), (c) => c.charCodeAt(0)); } catch { return null; }
+      })();
+      if (!bytes || bytes.length < 1000) return json({ error: "Imagem inválida" }, 400);
+      if (bytes.length > 1_500_000) return json({ error: "Imagem muito grande" }, 413);
+      // RIFF....WEBP: only the page produced by the browser's alignment step is accepted
+      if (String.fromCharCode(...bytes.slice(0, 4)) !== "RIFF" || String.fromCharCode(...bytes.slice(8, 12)) !== "WEBP") {
+        return json({ error: "Imagem inválida" }, 400);
+      }
+      inliers = Math.round(Number(p.inliers)); corr = Number(p.corr);
+      if (!(inliers >= 40) || !(corr >= 0.25)) {
+        return json({ error: "alinhamento", message: "Esta foto não parece ser esta página." }, 400);
+      }
+      // a fresh object: never overwrite (the previous image must stay restorable)
+      let up: Response | null = null;
+      for (let n = hist.length + 2; n < hist.length + 12; n++) {
+        next = versionedPath(cur, n);
+        up = await storage(`object/${BUCKET}/${next}`, {
+          method: "POST", headers: { "Content-Type": "image/webp", "x-upsert": "false" }, body: bytes });
+        if (up.ok) break;
+        const t = await up.text();
+        if (!/exist|duplicate|409/i.test(t) && up.status !== 409) {
+          return json({ error: "Falha ao enviar a imagem", detail: t.slice(0, 200) }, 500);
+        }
+      }
+      if (!up || !up.ok) return json({ error: "Falha ao enviar a imagem" }, 500);
+    } else {
+      const last = madeFrom(cur);
+      if (!last) return json({ error: "Esta é a imagem original da página." }, 400);
+      next = last.old_path;
+    }
+
+    paths[idx] = next;
+    const upd = await db(`correction_items?id=eq.${itemId}`, {
+      method: "PATCH", headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        image_paths: paths,
+        // the old transcription described the old image (a person's edit is kept)
+        ...(it.transcription_edited ? {} : { transcription: "" }),
+      }),
+    });
+    const changed = upd.ok ? await upd.json().catch(() => []) : [];
+    if (!upd.ok || !changed.length) return json({ error: "Falha ao atualizar a resposta" }, 500);
+    const log = await db(`page_versions`, {
+      method: "POST", headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ item_id: itemId, idx, old_path: cur, new_path: next, by_email: who.email,
+                             inliers, corr, restore: action === "restorePage" }),
+    });
+    const at = log.ok ? (await log.json().catch(() => []))[0]?.at : new Date().toISOString();
+    const sign = await storage(`object/sign/${BUCKET}/${next}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expiresIn: 900 }) });
+    const s = sign.ok ? await sign.json().catch(() => ({})) : {};
+    const u = s.signedURL || s.signedUrl;
+    return json({
+      ok: true, url: u ? `${SUPA_URL}/storage/v1${u}` : null,
+      transcriptionCleared: !it.transcription_edited,
+      replaced: { by: who.email, at, restore: action === "restorePage",
+                  canRestore: action === "replacePage" || !!madeFrom(next) },
+    }, 200);
+  }
+
   if (action === "history") {
     const itemId = Number(p.itemId);
     if (!Number.isInteger(itemId) || itemId <= 0) return json({ error: "itemId inválido" }, 400);

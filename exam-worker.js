@@ -10,6 +10,10 @@
 //        -> {ok, boxes:[{x,y,w,h}], pages}
 //    {cmd:"page", id, w, h, rgba} -> {ok, id, type, flip, score, second, ink, image:Blob,
 //        head:Blob|null, digits:[{p:[10]|null}]|null}
+//    {cmd:"align", orig:{w,h,rgba}, photo:{w,h,rgba}} -> {ok, inliers, matches, corr, pass, image:Blob|null}
+//        page replacement (correcao.html): a new photo/scan of ONE page warped onto the student's
+//        current page image (port of pipeline/examesp_rescan.py align: same handwriting, so it
+//        also proves it is the same page), then the same enhancement.
 // ============================================================
 importScripts("lib/opencv/opencv.js");
 let DIGITS = null;
@@ -237,11 +241,96 @@ async function processPage(msg) {
            ms: { feat: Math.round(t1 - t0), match: Math.round(t2 - t1), head: Math.round(t3 - t2), enh: Math.round(t4 - t3), webp: Math.round(t5 - t4) } };
 }
 
+// ---------------------------------------------------------------- page replacement
+// Checks of pipeline/examesp_rescan.py: >= 40 RANSAC inliers and a correlation >= 0.25 of the
+// blurred ink maps (another student's copy of the same page gives ~0.10-0.17).
+const ALIGN_MIN_INLIERS = 40, ALIGN_MIN_CORR = 0.25;
+let orb8 = null;
+function kpDes(m) {
+  const kp = new cv.KeyPointVector(), des = new cv.Mat(), none = new cv.Mat();
+  orb8.detectAndCompute(m, none, kp, des);
+  const n = kp.size(), pts = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) { const p = kp.get(i).pt; pts[2 * i] = p.x; pts[2 * i + 1] = p.y; }
+  kp.delete(); none.delete();
+  return { pts, des };
+}
+function inkMap(m) {                       // GaussianBlur((15,15), 0) of 255 - m, as float
+  const inv = new cv.Mat(), f = new cv.Mat(), b = new cv.Mat();
+  cv.bitwise_not(m, inv); inv.convertTo(f, cv.CV_32F);
+  cv.GaussianBlur(f, b, new cv.Size(15, 15), 0);
+  const out = Float32Array.from(b.data32F);
+  inv.delete(); f.delete(); b.delete();
+  return out;
+}
+function pearson(a, b) {
+  let sa = 0, sb = 0; const n = a.length;
+  for (let i = 0; i < n; i++) { sa += a[i]; sb += b[i]; }
+  const ma = sa / n, mb = sb / n; let num = 0, da = 0, db = 0;
+  for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; num += x * y; da += x * x; db += y * y; }
+  return da && db ? num / Math.sqrt(da * db) : 0;
+}
+async function alignPage(msg) {
+  await ready;
+  if (!orb8) orb8 = new cv.ORB(8000);
+  if (!bf) bf = new cv.BFMatcher(cv.NORM_HAMMING, false);
+  const old = grayFrom(msg.orig.w, msg.orig.h, msg.orig.rgba);
+  const ph = grayFrom(msg.photo.w, msg.photo.h, msg.photo.rgba);
+  const s1 = 1400 / Math.max(ph.cols, ph.rows);
+  const phs = scaled(ph, s1);
+  const A = kpDes(phs), B = kpDes(old);
+  const src = [], dst = [];
+  if (A.des.rows && B.des.rows) {
+    const mv = new cv.DMatchVectorVector();
+    bf.knnMatch(A.des, B.des, mv, 2);
+    for (let i = 0; i < mv.size(); i++) {
+      const pair = mv.get(i);
+      if (pair.size() === 2) {
+        const m0 = pair.get(0), m1 = pair.get(1);
+        if (m0.distance < 0.75 * m1.distance) {
+          src.push(A.pts[2 * m0.queryIdx], A.pts[2 * m0.queryIdx + 1]);
+          dst.push(B.pts[2 * m0.trainIdx], B.pts[2 * m0.trainIdx + 1]);
+        }
+      }
+      pair.delete();
+    }
+    mv.delete();
+  }
+  A.des.delete(); B.des.delete(); phs.delete();
+  const matches = src.length / 2;
+  const fail = (why) => { old.delete(); ph.delete(); return { ok: true, pass: false, inliers: 0, matches, corr: 0, why, image: null }; };
+  if (matches < 8) return fail("poucos pontos em comum");
+  const sm = cv.matFromArray(matches, 1, cv.CV_32FC2, src), dm = cv.matFromArray(matches, 1, cv.CV_32FC2, dst);
+  const mask = new cv.Mat(), H = cv.findHomography(sm, dm, cv.RANSAC, 6.0, mask);
+  let inliers = 0; for (let i = 0; i < mask.rows; i++) inliers += mask.data[i] ? 1 : 0;
+  sm.delete(); dm.delete(); mask.delete();
+  if (H.empty()) { H.delete(); return fail("sem alinhamento"); }
+  // photo (full size) -> 200 dpi page frame: Hf = diag(k,k,1) . H . diag(s1,s1,1), k = 1654 / old width
+  const h = Array.from(H.data64F), k = 1654 / old.cols; H.delete();   // copy before freeing
+  const Hf = cv.matFromArray(3, 3, cv.CV_64F, [
+    k * h[0] * s1, k * h[1] * s1, k * h[2],
+    k * h[3] * s1, k * h[4] * s1, k * h[5],
+    h[6] * s1, h[7] * s1, h[8]]);
+  const page = new cv.Mat(), W = 1654, Hd = Math.round(old.rows * k);
+  cv.warpPerspective(ph, page, Hf, new cv.Size(W, Hd), cv.INTER_AREA, cv.BORDER_CONSTANT, new cv.Scalar(255));
+  Hf.delete(); ph.delete();
+  const e = enhance(page); page.delete();
+  const eo = new cv.Mat(); cv.resize(e, eo, new cv.Size(old.cols, old.rows), 0, 0, cv.INTER_AREA);
+  const corr = pearson(inkMap(eo), inkMap(old));
+  eo.delete(); old.delete();
+  const pass = inliers >= ALIGN_MIN_INLIERS && corr >= ALIGN_MIN_CORR;
+  let image = null;
+  if (pass) { const out = scaled(e, OUT_W / e.cols); image = await toBlob(out, "image/webp", OUT_Q); out.delete(); }
+  e.delete();
+  return { ok: true, pass, inliers, matches, corr: Math.round(corr * 1000) / 1000, image,
+           why: pass ? "" : inliers < ALIGN_MIN_INLIERS ? "poucos pontos em comum com a página atual" : "a escrita não coincide com a da página atual" };
+}
+
 self.onmessage = async (ev) => {
   const m = ev.data;
   try {
     if (m.cmd === "template") postMessage({ rid: m.rid, ...(await setTemplate(m)) });
     else if (m.cmd === "page") postMessage({ rid: m.rid, ...(await processPage(m)) });
+    else if (m.cmd === "align") postMessage({ rid: m.rid, ...(await alignPage(m)) });
   } catch (e) {
     postMessage({ rid: m.rid, ok: false, error: String(e && e.message || e) });
   }
