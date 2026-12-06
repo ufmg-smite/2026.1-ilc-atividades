@@ -235,6 +235,31 @@ const MATR_RE = /^\d{6,12}$/;
 const TURMA_RE = /^[A-Za-z0-9]{0,8}$/;
 const STATUSES = new Set(["ativo", "cancelado", "trancado"]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// ---------- attendance (Presença) ----------
+const GRP_RE = /^[0-9a-z-]{1,60}$/;
+const presPath = (sem: string, key: string) => `presenca/${sem.replace("/", "-")}/${key}.webp`;
+const num = (v: unknown, d = 0) => { const x = Number(v); return Number.isFinite(x) ? x : d; };
+function cleanGeom(g: any) {
+  if (!g || typeof g !== "object") return null;
+  const o: Record<string, unknown> = { flip: !!g.flip };
+  for (const k of ["angle", "X0", "W", "sx", "ex", "top", "med", "iw", "ih"]) o[k] = num(g[k]);
+  if (g.unreadable) o.unreadable = true;
+  return o;
+}
+function cleanPresRows(list: unknown) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 80).map((r: any) => {
+    const m = r && MATR_RE.test(String(r.m || "")) ? String(r.m) : null;
+    const top = Array.isArray(r?.top) ? r.top.slice(0, 3)
+      .filter((t: any) => Array.isArray(t) && MATR_RE.test(String(t[0])))
+      .map((t: any) => [String(t[0]), Math.round(num(t[1]) * 1000) / 1000]) : [];
+    return { y: num(r?.y), h: num(r?.h), y0: num(r?.y0), y1: num(r?.y1), dl: num(r?.dl),
+             ic: num(r?.ic), cc: num(r?.cc), icw: num(r?.icw), ccw: num(r?.ccw),
+             m, how: m ? (r.how === "prof" ? "prof" : "auto") : (r?.how === "x" ? "x" : null),
+             raw: /^\d{0,12}$/.test(String(r?.raw || "")) ? String(r?.raw || "") : "", top };
+  });
+}
 const clean = (s: unknown, max: number) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
 Deno.serve(async (req) => {
@@ -943,6 +968,157 @@ Deno.serve(async (req) => {
         if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
       }
       return json({ ok: true, saved: body.length }, 200);
+    }
+
+    // ---------- Presença (phase 4) ----------
+    // Everything the Presença tab needs: the sheets (numbers only), the class days, the
+    // teachers' decisions, and the two "never F" sets: who sent an activity in class
+    // (opened that day, sent within 150 min of the opening) and who took each exam.
+    if (action === "presGet") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      const [sheets, days, decisions, quizzes, emails, layouts] = await Promise.all([
+        rowsAll(`attendance_sheets?semester=eq.${enc(sem)}&select=key,file_name,page_no,batch,seq,blank,grp,turma,geom,rows,date_read,image_path,created_at&order=batch,seq`),
+        rowsAll(`attendance_days?semester=eq.${enc(sem)}&select=grp,date,status,exam_run,decided_by,decided_at&order=grp`),
+        rowsAll(`attendance_decisions?semester=eq.${enc(sem)}&decision=not.is.null&select=matricula,date,decision,by_email,at&order=date`),
+        rows(`quizzes?opened_at=not.is.null&select=id,title,opened_at&order=opened_at`),
+        rowsAll(`student_emails?select=email,matricula&order=email`),
+        rowsAll(`exam_layouts?semester=eq.${enc(sem)}&select=run_id`),
+      ]);
+      const [y, half] = sem.split("/").map(Number);
+      const from = half === 1 ? `${y}-01-01` : `${y}-07-01`, to = half === 1 ? `${y}-07-31` : `${y}-12-31`;
+      const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
+      const emailMat = new Map(emails.map((e: any) => [String(e.email).toLowerCase().trim(), e.matricula]));
+      const inClass: any[] = [];
+      await Promise.all(quizzes.map(async (q: any) => {
+        const d = day.format(new Date(q.opened_at));
+        if (d < from || d > to) return;
+        const end = new Date(new Date(q.opened_at).getTime() + 150 * 60000).toISOString();
+        const subs = await rowsAll(`submissions?quiz_id=eq.${enc(q.id)}&created_at=gte.${enc(q.opened_at)}` +
+                                   `&created_at=lte.${enc(end)}&select=student_email&order=id`);
+        const mats = new Set<string>();
+        for (const s of subs) { const m = emailMat.get(String(s.student_email || "").toLowerCase().trim()); if (m) mats.add(m); }
+        if (mats.size) inClass.push({ date: d, quiz: q.id, title: q.title, mats: [...mats] });
+      }));
+      const runIds = layouts.map((l: any) => l.run_id).filter((r: string) => RUN_RE.test(r));
+      const exams: any[] = [];
+      if (runIds.length) {
+        const list = runIds.map(enc).join(",");
+        const [runs, ids] = await Promise.all([
+          rows(`correction_runs?id=in.(${list})&select=id,title`),
+          rowsAll(`exam_identity?run_id=in.(${list})&matricula=not.is.null&status=in.(auto,confirmed)&select=run_id,matricula`),
+        ]);
+        for (const r of runs) {
+          const mats = ids.filter((i: any) => i.run_id === r.id).map((i: any) => i.matricula);
+          if (mats.length) exams.push({ run: r.id, title: r.title, mats });
+        }
+      }
+      return json({ ok: true, sheets, days, decisions, inClass, exams }, 200);
+    }
+
+    if (action === "presUpload") {
+      const sem = String(p.semester || ""), key = String(p.key || "");
+      if (!SEMESTER_RE.test(sem) || !KEY_RE.test(key)) return json({ error: "Página inválida" }, 400);
+      const bytes = b64(p.dataBase64);
+      const isWebp = bytes && bytes.length > 12 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
+                     String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+      if (!isWebp) return json({ error: "Imagem inválida" }, 400);
+      if (bytes!.length > 1_500_000) return json({ error: "Imagem muito grande" }, 413);
+      const path = presPath(sem, key);
+      const up = await storage(`object/${BUCKET}/${path}`, {
+        method: "POST", headers: { "Content-Type": "image/webp", "x-upsert": "true" }, body: bytes });
+      if (!up.ok) return json({ error: "Falha ao enviar", detail: (await up.text()).slice(0, 200) }, 500);
+      return json({ ok: true, path }, 200);
+    }
+
+    if (action === "presSaveSheets") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      const list = Array.isArray(p.sheets) ? p.sheets : [];
+      if (!list.length || list.length > 100) return json({ error: "Lote inválido" }, 400);
+      const body = [];
+      for (const x of list) {
+        const key = String(x.key || "");
+        if (!KEY_RE.test(key)) return json({ error: "Página inválida" }, 400);
+        const batch = String(x.batch || "");
+        if (!/^[0-9a-z-]{1,40}$/.test(batch)) return json({ error: "Lote inválido" }, 400);
+        const grp = x.grp == null ? null : String(x.grp);
+        if (grp != null && !GRP_RE.test(grp)) return json({ error: "Dia inválido" }, 400);
+        body.push({ semester: sem, key, file_name: clean(x.file_name, 200), page_no: Number(x.page_no) || 0,
+          batch, seq: Number(x.seq) || 0, blank: !!x.blank, grp, turma: x.turma ? clean(x.turma, 8) : null,
+          geom: cleanGeom(x.geom), rows: cleanPresRows(x.rows), image_path: x.image ? presPath(sem, key) : null,
+          created_by: who.email });
+      }
+      const r = await db(`attendance_sheets?on_conflict=semester,key`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(body) });
+      if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
+      return json({ ok: true, saved: body.length }, 200);
+    }
+
+    // Small edits of a sheet: its day, the date read by the local AI, one row's student.
+    if (action === "presSheetEdit") {
+      const sem = String(p.semester || ""), key = String(p.key || "");
+      if (!SEMESTER_RE.test(sem) || !KEY_RE.test(key)) return json({ error: "Página inválida" }, 400);
+      const cur = (await rows(`attendance_sheets?semester=eq.${enc(sem)}&key=eq.${enc(key)}&select=rows`))[0];
+      if (!cur) return json({ error: "Folha não encontrada" }, 404);
+      const patch: Record<string, unknown> = {};
+      if ("grp" in p) {
+        const grp = p.grp == null ? null : String(p.grp);
+        if (grp != null && !GRP_RE.test(grp)) return json({ error: "Dia inválido" }, 400);
+        patch.grp = grp;
+      }
+      if ("dateRead" in p) patch.date_read = p.dateRead == null ? null : clean(p.dateRead, 40);
+      if ("row" in p) {
+        const idx = Number(p.row), list = Array.isArray(cur.rows) ? cur.rows : [];
+        if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return json({ error: "Linha inválida" }, 400);
+        const m = p.matricula == null ? null : String(p.matricula);
+        if (m != null && m !== "x" && !MATR_RE.test(m)) return json({ error: "Matrícula inválida" }, 400);
+        list[idx] = { ...list[idx], m: m === "x" ? null : m, how: m === "x" ? "x" : m ? "prof" : null, by: who.email };
+        patch.rows = list;
+      }
+      if (!Object.keys(patch).length) return json({ error: "Nada a salvar" }, 400);
+      const r = await db(`attendance_sheets?semester=eq.${enc(sem)}&key=eq.${enc(key)}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(patch) });
+      if (!r.ok) return json({ error: "Falha ao salvar" }, 500);
+      return json({ ok: true }, 200);
+    }
+
+    // A teacher's decision on a class day: its date (or back to pending), the exam taken that day.
+    if (action === "presSetDay") {
+      const sem = String(p.semester || ""), grp = String(p.grp || "");
+      if (!SEMESTER_RE.test(sem) || !GRP_RE.test(grp)) return json({ error: "Dia inválido" }, 400);
+      const date = p.date == null || p.date === "" ? null : String(p.date);
+      if (date != null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: "Data inválida" }, 400);
+      const exam = p.examRun == null || p.examRun === "" ? null : String(p.examRun);
+      if (exam != null && !RUN_RE.test(exam)) return json({ error: "Prova inválida" }, 400);
+      const body = { semester: sem, grp, date, exam_run: exam, status: date && p.confirm !== false ? "confirmado" : "pendente",
+                     decided_by: who.email, decided_at: new Date().toISOString() };
+      const r = await db(`attendance_days?on_conflict=semester,grp`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(body) });
+      if (!r.ok) return json({ error: "Falha ao salvar", detail: (await r.text()).slice(0, 200) }, 500);
+      return json({ ok: true }, 200);
+    }
+
+    if (action === "presDecide") {
+      const sem = String(p.semester || ""), m = String(p.matricula || ""), date = String(p.date || "");
+      if (!SEMESTER_RE.test(sem) || !MATR_RE.test(m) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: "Dados inválidos" }, 400);
+      const dec = p.decision == null ? null : String(p.decision);
+      if (dec != null && !["P", "F", "-", "?"].includes(dec)) return json({ error: "Decisão inválida" }, 400);
+      const r = await db(`attendance_decisions?on_conflict=semester,matricula,date`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ semester: sem, matricula: m, date, decision: dec, by_email: who.email, at: new Date().toISOString() }) });
+      if (!r.ok) return json({ error: "Falha ao salvar" }, 500);
+      return json({ ok: true }, 200);
+    }
+
+    if (action === "presSign") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      const keys = (Array.isArray(p.keys) ? p.keys : []).map(String).filter((k: string) => KEY_RE.test(k)).slice(0, 500);
+      const urls = await signPaths(keys.map((k: string) => presPath(sem, k)), 1800);
+      const out: Record<string, string> = {};
+      for (const k of keys) if (urls[presPath(sem, k)]) out[k] = urls[presPath(sem, k)];
+      return json({ ok: true, urls: out }, 200);
     }
 
     return json({ error: "Ação desconhecida" }, 400);

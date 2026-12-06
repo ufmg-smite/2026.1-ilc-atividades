@@ -106,7 +106,7 @@
       <div class="tabs" id="tabs">
         <button class="tab" data-tab="turma">Turma</button>
         <button class="tab" data-tab="provas">Provas</button>
-        <button class="tab soon" disabled title="em breve">Presença</button>
+        <button class="tab" data-tab="pres">Presença</button>
         <button class="tab" data-tab="gab">Gabaritos e relatórios</button>
         <button class="tab soon" disabled title="em breve">Notas e arquivo</button>
       </div>
@@ -116,6 +116,7 @@
 
   <!-- ===================== Gabaritos e relatórios (preparo-gabaritos.js) ===================== -->
   <div id="pane-gab" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
+  <div id="pane-pres" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
 
   <!-- ===================== Provas ===================== -->
   <div id="pane-provas" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
@@ -240,12 +241,14 @@
 
     // ---------- tabs ----------
     function showTab(t) {
-      if (!["turma", "provas", "gab"].includes(t)) t = "turma";
+      if (!["turma", "provas", "gab", "pres"].includes(t)) t = "turma";
       document.querySelectorAll(".tab[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
       $("pane-turma").classList.toggle("hidden", t !== "turma");
       $("pane-provas").classList.toggle("hidden", t !== "provas");
       $("pane-gab").classList.toggle("hidden", t !== "gab");
+      $("pane-pres").classList.toggle("hidden", t !== "pres");
       if (t === "provas") loadProvas();
+      if (t === "pres") loadPres();
       if (t === "gab") loadGab();
       try { sessionStorage.setItem("ilc-preparo-tab", t); } catch {}
     }
@@ -282,6 +285,7 @@
       renderRoster();
       if (PROVAS && !$("pane-provas").classList.contains("hidden")) PROVAS.show();
       if (GAB && !$("pane-gab").classList.contains("hidden")) GAB.show();
+      if (PRES && !$("pane-pres").classList.contains("hidden")) PRES.show();
     }
 
     // =====================================================================
@@ -474,6 +478,18 @@
       } catch (e) { $("pane-gab").innerHTML = `<div class="card err">Falha ao carregar a aba: ${esc(e.message)}</div>`; }
     }
 
+    // ---------- Presença tab (preparo-presenca.js, loaded on first use) ----------
+    let PRES = null;
+    async function loadPres() {
+      try {
+        if (!PRES) {
+          PRES = await import("./preparo-presenca.js");
+          PRES.init({ api, errOf, esc, pl, say, $, sem: () => SEM, roster: () => ROSTER, root: $("pane-pres") });
+        }
+        if (SEM) PRES.show();
+      } catch (e) { $("pane-pres").innerHTML = `<div class="card err">Falha ao carregar a aba Presença: ${esc(e.message)}</div>`; }
+    }
+
     // ---------- start ----------
     async function init() {
       captureHash();
@@ -493,6 +509,7 @@
       showTab(t);
       await loadSemesters();
       if (t === "gab") loadGab();
+      if (t === "pres") loadPres();
     }
     init();
   })();
