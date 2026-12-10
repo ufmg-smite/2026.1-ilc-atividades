@@ -80,6 +80,7 @@
   </style>
 </head>
 <body>
+  <script src="lib/jszip.min.js"></script>
   <script>
     const SUPABASE_URL = "https://rftveyvbitiysymutdir.supabase.co";
     const PREP_URL = SUPABASE_URL + "/functions/v1/preparo";
@@ -108,7 +109,7 @@
         <button class="tab" data-tab="provas">Provas</button>
         <button class="tab" data-tab="pres">Presença</button>
         <button class="tab" data-tab="gab">Gabaritos e relatórios</button>
-        <button class="tab soon" disabled title="em breve">Notas e arquivo</button>
+        <button class="tab" data-tab="notas">Notas e arquivo</button>
       </div>
     </div>
     <div id="msg" class="msg"></div>
@@ -117,6 +118,7 @@
   <!-- ===================== Gabaritos e relatórios (preparo-gabaritos.js) ===================== -->
   <div id="pane-gab" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
   <div id="pane-pres" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
+  <div id="pane-notas" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
 
   <!-- ===================== Provas ===================== -->
   <div id="pane-provas" class="hidden"><div class="card"><p class="mini">Carregando…</p></div></div>
@@ -241,13 +243,15 @@
 
     // ---------- tabs ----------
     function showTab(t) {
-      if (!["turma", "provas", "gab", "pres"].includes(t)) t = "turma";
+      if (!["turma", "provas", "gab", "pres", "notas"].includes(t)) t = "turma";
       document.querySelectorAll(".tab[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
       $("pane-turma").classList.toggle("hidden", t !== "turma");
       $("pane-provas").classList.toggle("hidden", t !== "provas");
       $("pane-gab").classList.toggle("hidden", t !== "gab");
       $("pane-pres").classList.toggle("hidden", t !== "pres");
+      $("pane-notas").classList.toggle("hidden", t !== "notas");
       if (t === "provas") loadProvas();
+      if (t === "notas") loadNotas();
       if (t === "pres") loadPres();
       if (t === "gab") loadGab();
       try { sessionStorage.setItem("ilc-preparo-tab", t); } catch {}
@@ -286,6 +290,7 @@
       if (PROVAS && !$("pane-provas").classList.contains("hidden")) PROVAS.show();
       if (GAB && !$("pane-gab").classList.contains("hidden")) GAB.show();
       if (PRES && !$("pane-pres").classList.contains("hidden")) PRES.show();
+      if (NOTAS && !$("pane-notas").classList.contains("hidden")) NOTAS.show();
     }
 
     // =====================================================================
@@ -490,6 +495,18 @@
       } catch (e) { $("pane-pres").innerHTML = `<div class="card err">Falha ao carregar a aba Presença: ${esc(e.message)}</div>`; }
     }
 
+    let NOTAS = null;
+    async function loadNotas() {
+      try {
+        if (!NOTAS) {
+          NOTAS = await import("./preparo-notas.js");
+          NOTAS.init({ api, errOf, sem: () => SEM, roster: () => ROSTER, root: $("pane-notas"),
+                       presenca: () => import("./preparo-presenca.js") });
+        }
+        if (SEM) NOTAS.show();
+      } catch (e) { $("pane-notas").innerHTML = `<div class="card err">Falha ao carregar a aba Notas: ${esc(e.message)}</div>`; }
+    }
+
     // ---------- start ----------
     async function init() {
       captureHash();
@@ -510,6 +527,7 @@
       await loadSemesters();
       if (t === "gab") loadGab();
       if (t === "pres") loadPres();
+      if (t === "notas") loadNotas();
     }
     init();
   })();

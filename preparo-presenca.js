@@ -43,9 +43,9 @@ async function pdfjs() {
   }
   return PDFJS;
 }
-function emissions() {                       // "Emissão" dates of the imported lists
+function emissions(roster = C.roster()) {   // "Emissão" dates of the imported lists
   const s = new Set();
-  for (const r of C.roster() || []) {
+  for (const r of roster || []) {
     const m = String(r.source || "").match(/(\d{2})\/(\d{2})\/(\d{4})/);
     if (m) s.add(`${m[3]}-${m[2]}-${m[1]}`);
   }
@@ -107,6 +107,16 @@ export async function show() {
   DATA = r.data; say("prMsg", "");
   recompute();
   render();
+}
+// For the tab "Notas e arquivo": the attendance grid as the Resultado view shows it, without
+// rendering anything. ctx = { api, sem, roster }.
+export async function loadGrid(ctx) {
+  const r = await ctx.api({ action: "presGet", semester: ctx.sem() });
+  if (!r.ok) throw new Error(r.data.message || r.data.error || `Falha (HTTP ${r.status}).`);
+  const yr = Number(String(ctx.sem() || "").slice(0, 4)) || new Date().getFullYear();
+  const RR = L.rosterIndex(ctx.roster() || []);
+  const days = L.dayProposals(r.data, RR, yr, emissions(ctx.roster()));
+  return { grid: L.computeGrid(r.data, RR, days), pendingDays: days.filter((d) => d.status === "pendente").length };
 }
 async function reload() { const v = VIEW; await show(); VIEW = v; }
 

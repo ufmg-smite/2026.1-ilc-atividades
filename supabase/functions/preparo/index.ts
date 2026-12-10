@@ -1121,6 +1121,178 @@ Deno.serve(async (req) => {
       return json({ ok: true, urls: out }, 200);
     }
 
+    // ---------------- phase 5: Notas e arquivo (supabase/notas.sql) ----------------
+    // Everything the final-grade page needs, recomputed from the corrections every time:
+    // per exam correction the CURRENT grade of each student (the same math as the reports:
+    // latest accept/override not followed by a reopen, sum / base x 100, the run's rounding,
+    // capped at 100) and every change of that grade AFTER the report was published (dates
+    // already stored in the events); per activity of the semester, who sent it and its
+    // class day (the day most students first answered). Attendance comes from presGet.
+    if (action === "notasGet") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      const [y, half] = sem.split("/").map(Number);
+      const from = half === 1 ? `${y}-01-01` : `${y}-07-01`, to = half === 1 ? `${y}-07-31` : `${y}-12-31`;
+      const wFrom = new Date(Date.parse(from) - 30 * 864e5).toISOString(), wTo = new Date(Date.parse(to) + 60 * 864e5).toISOString();
+      const [cfg, runs, rr, quizzes, emails] = await Promise.all([
+        rows(`final_grade_config?semester=eq.${enc(sem)}&select=config,updated_by,updated_at`),
+        rowsAll(`correction_runs?created_at=gte.${enc(wFrom)}&created_at=lte.${enc(wTo)}&select=id,title,source,created_at&order=created_at`),
+        rowsAll(`report_runs?select=run_id,title,nota_base,grade_rounding,published,published_at,created_at&order=run_id`),
+        rows(`quizzes?opened_at=not.is.null&select=id,title,opened_at&order=opened_at`),
+        rowsAll(`student_emails?select=email,matricula&order=email`),
+      ]);
+      const emailMat = new Map(emails.map((e: any) => [String(e.email).toLowerCase().trim(), e.matricula]));
+      const RR = new Map(rr.map((r: any) => [r.run_id, r]));
+      const exams = await Promise.all(runs.filter((r: any) => !r.source).map(async (run: any) => {
+        const [items, links, crit] = await Promise.all([
+          rowsAll(`correction_items?run_id=eq.${enc(run.id)}&select=id,student_key&order=id`),
+          rowsAll(`report_students?run_id=eq.${enc(run.id)}&select=student_key,matricula&order=student_key`),
+          rowsAll(`correction_criteria?run_id=eq.${enc(run.id)}&active=eq.true&select=points&order=id`),
+        ]);
+        const st: any = RR.get(run.id);
+        const base = st ? Number(st.nota_base) : crit.reduce((s: number, c: any) => s + (Number(c.points) || 0), 0);
+        const rounding = st?.grade_rounding === "ceil" ? "ceil" : "round";
+        const pubAt: string | null = st ? (st.published_at || (st.published ? st.created_at : null)) : null;
+        // a booklet may be linked to more than one matrícula (report_students is per matrícula)
+        const keyMat = new Map<string, string[]>();
+        for (const l of links) { if (!keyMat.has(l.student_key)) keyMat.set(l.student_key, []); keyMat.get(l.student_key)!.push(l.matricula); }
+        const byMat = new Map<string, number[]>(), stuOf = new Map<number, string[]>();
+        let unlinked = 0;
+        for (const it of items) {
+          const em = emailMat.get(String(it.student_key).toLowerCase());
+          const ms = keyMat.get(it.student_key) || (em ? [em] : []);
+          if (!ms.length) { unlinked++; continue; }
+          for (const m of ms) { if (!byMat.has(m)) byMat.set(m, []); byMat.get(m)!.push(it.id); }
+          stuOf.set(it.id, ms);
+        }
+        const ids = [...stuOf.keys()], evs: any[] = [];
+        for (let i = 0; i < ids.length; i += 150) {
+          evs.push(...await rowsAll(`correction_events?kind=in.(accept,override,reopen)&item_id=in.(${ids.slice(i, i + 150).join(",")})` +
+                                    `&select=id,item_id,kind,score,created_at&order=created_at.asc,id.asc`));
+        }
+        evs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
+        const g = (pts: number) => {
+          const x = pts / base * 100;
+          return Math.min(100, rounding === "ceil" ? Math.ceil(x - 1e-9) : Math.round(x));
+        };
+        const cur = new Map<number, number>(), last = new Map<string, number | string>();
+        const changes: Record<string, any[]> = {};
+        for (const e of evs) {
+          if (e.kind === "reopen") cur.delete(e.item_id); else cur.set(e.item_id, Number(e.score));
+          for (const m of stuOf.get(e.item_id)!) {
+            const its = byMat.get(m)!;
+            const v: number | string = its.every((i) => cur.has(i)) ? g(its.reduce((s, i) => s + cur.get(i)!, 0)) : "incompleta";
+            const before = last.get(m);
+            if (pubAt && e.created_at > pubAt && before !== undefined && before !== v) {
+              (changes[m] ||= []).push({ at: e.created_at, from: before, to: v });
+            }
+            last.set(m, v);
+          }
+        }
+        const grades: Record<string, number | string> = {};
+        for (const m of byMat.keys()) grades[m] = last.has(m) ? last.get(m)! : "incompleta";
+        // a grade that went back and forth (e.g. 46 -> 63 -> 55 in five minutes) is shown as one change
+        for (const m of Object.keys(changes)) {
+          const c = changes[m], first = c[0].from, lastV = c[c.length - 1].to;
+          if (first === lastV) delete changes[m];
+          else changes[m] = [{ at: c[c.length - 1].at, from: first, to: lastV, steps: c.length }];
+        }
+        return { id: run.id, title: st?.title || run.title, created_at: run.created_at, base, rounding,
+                 published_at: pubAt, unlinked, grades, changes };
+      }));
+      const dayOf = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
+      const activities: any[] = [];
+      await Promise.all(quizzes.map(async (q: any) => {
+        const d = dayOf.format(new Date(q.opened_at));
+        if (d < from || d > to) return;
+        const subs = await rowsAll(`submissions?quiz_id=eq.${enc(q.id)}&select=student_email,created_at&order=created_at,id`);
+        const first = new Map<string, string>();
+        for (const s of subs) {
+          const m = emailMat.get(String(s.student_email || "").toLowerCase().trim());
+          if (m && !first.has(m)) first.set(m, dayOf.format(new Date(s.created_at)));
+        }
+        const cnt = new Map<string, number>();
+        for (const dd of first.values()) cnt.set(dd, (cnt.get(dd) || 0) + 1);
+        const day = [...cnt.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || null;
+        activities.push({ id: q.id, title: q.title, opened_at: q.opened_at, day, firstDays: Object.fromEntries(cnt),
+                          done: [...first.keys()] });
+      }));
+      activities.sort((a, b) => String(a.day || a.opened_at).localeCompare(String(b.day || b.opened_at)) || a.id.localeCompare(b.id));
+      return json({ ok: true, config: cfg[0]?.config || null, configBy: cfg[0]?.updated_by || null,
+                    configAt: cfg[0]?.updated_at || null, exams, activities,
+                    runs: runs.map((r: any) => ({ id: r.id, title: r.title, source: r.source || null })) }, 200);
+    }
+
+    if (action === "notasSave") {
+      const sem = String(p.semester || "");
+      if (!SEMESTER_RE.test(sem)) return json({ error: "Semestre inválido" }, 400);
+      const c = p.config || {};
+      const runIds: Record<string, string> = {};
+      for (const k of ["p1", "p2", "p3", "sub", "ee"]) {
+        const v = String(c.runs?.[k] || "");
+        runIds[k] = RUN_RE.test(v) ? v : "";
+      }
+      const w = (x: unknown, d: number) => { const n = Number(x); return Number.isFinite(n) && n >= 0 && n <= 1 ? n : d; };
+      const acts: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(c.activities || {}).slice(0, 200)) if (RUN_RE.test(k)) acts[k] = !!v;
+      const bonus: Record<string, number> = {};
+      for (const [k, v] of Object.entries(c.bonus || {}).slice(0, 1000)) {
+        const n = Number(v);
+        if (MATR_RE.test(k) && Number.isFinite(n) && n !== 0 && Math.abs(n) <= 20) bonus[k] = Math.round(n * 10) / 10;
+      }
+      const days: Record<string, string> = {};
+      for (const [k, v] of Object.entries(c.activityDays || {}).slice(0, 200)) {
+        if (RUN_RE.test(k) && /^\d{4}-\d{2}-\d{2}$/.test(String(v))) days[k] = String(v);
+      }
+      const config = { runs: runIds, weights: { prova: w(c.weights?.prova, 0.3), ativ: w(c.weights?.ativ, 0.1) },
+                       activities: acts, activityDays: days, bonus,
+                       aulas: Number.isInteger(Number(c.aulas)) && Number(c.aulas) >= 0 && Number(c.aulas) <= 300 ? Number(c.aulas) : 0 };
+      const r = await db(`final_grade_config?on_conflict=semester`, {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ semester: sem, config, updated_by: who.email, updated_at: new Date().toISOString() }),
+      });
+      if (!r.ok) return json({ error: "Falha ao salvar (rodou supabase/notas.sql?)" }, 500);
+      return json({ ok: true, config }, 200);
+    }
+
+    // Space used: Storage per folder + the database size (supabase/notas.sql functions).
+    if (action === "storageUsage") {
+      const [a, b] = await Promise.all([
+        db(`rpc/storage_usage`, { method: "POST", body: "{}" }),
+        db(`rpc/database_size`, { method: "POST", body: "{}" }),
+      ]);
+      if (!a.ok || !b.ok) return json({ error: "Falha ao medir o espaço (rodou supabase/notas.sql?)" }, 500);
+      const [runs, quizzes] = await Promise.all([
+        rowsAll(`correction_runs?select=id,title,source&order=id`), rows(`quizzes?select=id,title&order=id`),
+      ]);
+      return json({ ok: true, folders: await a.json(), dbBytes: Number(await b.json()),
+                    titles: Object.fromEntries([...quizzes.map((q: any) => [q.id, q.title]), ...runs.map((r: any) => [r.id, r.title])]) }, 200);
+    }
+
+    // Everything of one correction for the end-of-semester archive: items (with signed
+    // image URLs), every event, the barème, the page replacements, the student links.
+    if (action === "archiveRun") {
+      const runId = String(p.runId || "");
+      if (!RUN_RE.test(runId)) return json({ error: "Correção inválida" }, 400);
+      const [run, items, crit, qs, links] = await Promise.all([
+        rows(`correction_runs?id=eq.${enc(runId)}&select=id,title,source,created_at`),
+        rowsAll(`correction_items?run_id=eq.${enc(runId)}&select=id,question_id,student_key,student_name,student_email,image_paths,typed_answer,transcription&order=id`),
+        rowsAll(`correction_criteria?run_id=eq.${enc(runId)}&select=question_id,key,label,detail,points,position,active&order=question_id,position`),
+        rowsAll(`correction_questions?run_id=eq.${enc(runId)}&select=question_id,prompt,reference,position&order=position`),
+        rowsAll(`report_students?run_id=eq.${enc(runId)}&select=student_key,matricula&order=student_key`),
+      ]);
+      if (!run[0]) return json({ error: "Correção não encontrada" }, 404);
+      const ids = items.map((i: any) => i.id), events: any[] = [], versions: any[] = [];
+      for (let i = 0; i < ids.length; i += 150) {
+        const list = ids.slice(i, i + 150).join(",");
+        events.push(...await rowsAll(`correction_events?item_id=in.(${list})&select=id,item_id,kind,score,justification,criteria,actor_email,actor_role,created_at&order=created_at.asc,id.asc`));
+        versions.push(...await rowsAll(`page_versions?item_id=in.(${list})&select=item_id,idx,old_path,new_path,by_email,restore,at&order=at`).catch(() => []));
+      }
+      const paths = [...new Set(items.flatMap((i: any) => Array.isArray(i.image_paths) ? i.image_paths.map(String) : []))];
+      return json({ ok: true, run: run[0], items, criteria: crit, questions: qs, links, events, versions,
+                    urls: await signPaths(paths as string[], 3600) }, 200);
+    }
+
     return json({ error: "Ação desconhecida" }, 400);
   } catch (e) {
     console.error(e);
